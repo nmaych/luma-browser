@@ -483,6 +483,15 @@ async function main() {
   }
 
   if (!dryRun) {
+    // A second pass after a short pause. GitHub has reported a matching digest
+    // while an upload was still being finalised, then settled to a truncated
+    // file minutes later (1.21.12 shipped a setup 286 bytes short). Re-checking
+    // after the pause, with the same delete-and-retry path, catches that.
+    await sleep(5000);
+    for (const asset of assets) {
+      const ok = await verifyAsset(release, asset);
+      if (!ok) throw new Error(`${asset.name} did not stay intact after upload`);
+    }
     await verifyFeed(version);
     log(`Done: https://github.com/${OWNER}/${REPO}/releases/tag/v${version}`);
   }
