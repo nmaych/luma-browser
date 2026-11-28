@@ -70,7 +70,16 @@ function clampRect(element: HTMLElement | null, insetTop: number, insetRight: nu
 function fontStylesheet(size: number, family: string): string {
   const fontSize = Math.min(28, Math.max(10, Math.round(size) || 16));
   const safeFamily = family.replace(/[^\w\s,'"-]/g, '').trim();
-  return `html, body { font-size: ${fontSize}px !important;${safeFamily ? ` font-family: ${safeFamily} !important;` : ''} }`;
+  // Never touch <html>: sites such as mumu.163.com and Bilibili's live activity
+  // pages size the whole layout from `html { font-size: calc(100vw / 19.2) }`
+  // and express everything else in rem. Forcing the default 16px there (the
+  // previous rule did, with !important) collapsed the page to a quarter of its
+  // size. The family is safe to set globally; a custom size only goes on <body>
+  // and only when the reader actually asked for one.
+  const css = [];
+  if (safeFamily) css.push(`html, body { font-family: ${safeFamily} !important; }`);
+  if (fontSize !== 16) css.push(`body { font-size: ${fontSize}px !important; }`);
+  return css.join('\n');
 }
 
 /**
