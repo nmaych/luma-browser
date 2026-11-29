@@ -487,10 +487,22 @@ async function main() {
     // while an upload was still being finalised, then settled to a truncated
     // file minutes later (1.21.12 shipped a setup 286 bytes short). Re-checking
     // after the pause, with the same delete-and-retry path, catches that.
-    await sleep(5000);
+    // Large uploads can settle several seconds after the API first reports the
+    // final digest: 1.21.12 and 1.21.17 both showed a matching digest, then
+    // drifted to a truncated installer. Wait longer, and give anything over
+    // 50 MB a second confirmation a minute later.
+    await sleep(20000);
     for (const asset of assets) {
       const ok = await verifyAsset(release, asset);
       if (!ok) throw new Error(`${asset.name} did not stay intact after upload`);
+    }
+    const large = assets.filter((asset) => asset.size > 50 * 1024 * 1024);
+    if (large.length > 0) {
+      await sleep(40000);
+      for (const asset of large) {
+        const ok = await verifyAsset(release, asset);
+        if (!ok) throw new Error(`${asset.name} drifted after the first check`);
+      }
     }
     await verifyFeed(version);
     log(`Done: https://github.com/${OWNER}/${REPO}/releases/tag/v${version}`);
