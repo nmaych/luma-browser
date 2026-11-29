@@ -60,6 +60,11 @@
 .address-suggestions button > svg { color: var(--text-muted); }
 .address-suggestions__lead { display: grid; place-items: center; flex: 0 0 20px; width: 20px; height: 20px; border-radius: 6px; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .address-suggestions__hint { flex: 0 0 auto; padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; color: var(--text-muted); font-size: 9px; line-height: 14px; }
+/* Enter on an address that cannot open: the field answers, the page does not move. */
+.address-bar.is-invalid { border-color: color-mix(in srgb, #d2555e 62%, var(--border)); box-shadow: 0 0 0 3px color-mix(in srgb, #d2555e 12%, transparent); }
+.address-suggestions__error { display: flex; align-items: center; padding: 10px 9px; gap: 8px; color: #c24f58; font-size: 11px; line-height: 16px; }
+.address-suggestions__error svg { flex: 0 0 auto; }
+:root[data-theme='dark'] .address-suggestions__error { color: #ff9aa2; }
 .bookmark-button { color: var(--text-muted); }
 .bookmark-button.is-active { color: #ecad38; background: #fff6df; }
 .download-button { position: relative; }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, ArrowRight, BookOpen, Camera, Clock3, Download, History, Home, KeyRound, Languages, LockKeyhole, Newspaper, RotateCw, Search, Settings2, ShieldCheck, ShieldOff, Star, TriangleAlert, X } from 'lucide-react';
 import type { AddressBarButton, BrowserTab, CustomSearchEngine, HistoryItem, SearchEngine, TabEntry } from '../../types';
 import { displayUrl, getHost, getInternalPage, isExternalUrl, parseBrowserInput } from '../../utils/url';
@@ -100,6 +100,16 @@ export function NavigationBar(props: NavigationBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [recentOpen, setRecentOpen] = useState(false);
   const [activeSuggestion, setActiveSuggestion] = useState(-1);
+  /** Escape closes the dropdown without leaving the field; typing reopens it. */
+  const [suggestionsSuppressed, setSuggestionsSuppressed] = useState(false);
+  /** Brief red outline when Enter is pressed on an address that cannot open. */
+  const [inputErrorFlash, setInputErrorFlash] = useState(false);
+  /** Suggestions wait until an IME composition commits, instead of flickering. */
+  const [isComposing, setIsComposing] = useState(false);
+  const addressInputRef = useRef<HTMLInputElement | null>(null);
+  const errorFlashTimer = useRef<number | null>(null);
+  /** Selecting before React writes the new value loses the selection. */
+  const selectAllAfterFill = useRef(false);
   const [shieldOpen, setShieldOpen] = useState(false);
   const [translateOpen, setTranslateOpen] = useState(false);
   const [screenshotOpen, setScreenshotOpen] = useState(false);
@@ -127,6 +137,9 @@ export function NavigationBar(props: NavigationBarProps) {
   // a dead end; matching history follows it.
   const suggestions = useMemo<AddressSuggestion[]>(() => {
     if (!draft) return [];
+    // Focusing the bar fills it with the current URL; that is not an edit, so
+    // the dropdown stays out of the way until something actually changes.
+    if (draftTarget?.ok && draftTarget.url === props.entry.url) return [];
     const rows: AddressSuggestion[] = [];
     if (draftTarget?.ok) {
       rows.push({
@@ -156,17 +169,25 @@ export function NavigationBar(props: NavigationBarProps) {
     }
     return rows;
   }, [draft, draftTarget, engineName, props.recentPages, props.showSuggestions]);
-  const suggestionsOpen = isFocused && suggestions.length > 0;
+  /** parseBrowserInput explains why a URL-shaped input cannot open. */
+  const inputError = draft && draftTarget && !draftTarget.ok ? draftTarget.message : '';
+  const suggestionsOpen = isFocused
+    && !suggestionsSuppressed
+    && !isComposing
+    && (suggestions.length > 0 || Boolean(inputError));
 
   useEffect(() => {
     setActiveSuggestion(-1);
   }, [address, props.entry.url, props.showSuggestions]);
   const { onContextMenu: openInputMenu, inputContextMenu, inputContextMenuOpen } = useInputContextMenu({
     value: address,
-    onChange: setAddress,
-    onGo: (value) => {
-      if (value.trim()) props.onNavigate(value);
+    // A paste is an edit like typing: it must reopen the dropdown and re-run
+    // validation instead of inheriting the previous Escape state.
+    onChange: (value) => {
+      setAddress(value);
+      setSuggestionsSuppressed(false);
     },
+    onGo: (value) => go(value),
     label: '地址栏选项',
   });
   const anyPopoverOpen = menuOpen
@@ -205,6 +226,7 @@ export function NavigationBar(props: NavigationBarProps) {
     setPasswordsOpen(false);
     setIsFocused(false);
     setActiveSuggestion(-1);
+    setSuggestionsSuppressed(false);
   };
   useEffect(() => {
     const overlay = window.lumaDesktop?.overlay;
@@ -216,7 +238,9 @@ export function NavigationBar(props: NavigationBarProps) {
   useEffect(() => {
     if (!anyPopoverOpen) return undefined;
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      // The address field handles its own Escape (dropdown first, field second)
+      // and marks the event handled; do not also blur it here.
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
       closePopovers();
       (document.activeElement as HTMLElement | null)?.blur();
     };
@@ -240,8 +264,34 @@ export function NavigationBar(props: NavigationBarProps) {
     (document.activeElement as HTMLElement | null)?.blur();
   };
 
+  const flashInputError = () => {
+    setInputErrorFlash(true);
+    if (errorFlashTimer.current) window.clearTimeout(errorFlashTimer.current);
+    errorFlashTimer.current = window.setTimeout(() => setInputErrorFlash(false), 900);
+  };
+
+  useEffect(() => () => {
+    if (errorFlashTimer.current) window.clearTimeout(errorFlashTimer.current);
+  }, []);
+
+  // Focus fills the field with the full URL; the selection has to be applied
+  // after that value reaches the DOM, or it collapses to the end.
+  useLayoutEffect(() => {
+    if (!selectAllAfterFill.current) return;
+    selectAllAfterFill.current = false;
+    const input = addressInputRef.current;
+    if (input && document.activeElement === input) input.select();
+  }, [address]);
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (inputError) {
+      // The toolbar answers immediately; the browser's own toast explains why
+      // the address cannot open (same path as any other invalid navigation).
+      flashInputError();
+      go(address);
+      return;
+    }
     if (suggestionsOpen && activeSuggestion >= 0) {
       go(suggestions[activeSuggestion].url);
       return;
@@ -313,7 +363,18 @@ export function NavigationBar(props: NavigationBarProps) {
           </div>
         </div>
 
-        <form className={`address-bar ${isFocused ? 'is-focused' : ''}`} onSubmit={submit} role="search">
+        <form
+          className={`address-bar ${isFocused ? 'is-focused' : ''} ${inputErrorFlash ? 'is-invalid' : ''}`}
+          onSubmit={submit}
+          role="search"
+          onMouseDown={(event) => {
+            // Clicks on the padding or the leading icon should land in the field.
+            const target = event.target as HTMLElement;
+            if (target.closest('button') || target === addressInputRef.current) return;
+            event.preventDefault();
+            addressInputRef.current?.focus();
+          }}
+        >
           {isExternal && !(isFocused && draftTarget?.isSearch) ? (
             <span
               className="address-bar__security address-bar__security--site"
@@ -330,10 +391,14 @@ export function NavigationBar(props: NavigationBarProps) {
             </span>
           )}
           <input
+            ref={addressInputRef}
             id="browser-address"
             aria-label="地址和搜索栏"
             value={address}
-            onChange={(event) => setAddress(event.target.value)}
+            onChange={(event) => {
+              setAddress(event.target.value);
+              setSuggestionsSuppressed(false);
+            }}
             onMouseDown={(event) => {
               if (document.activeElement !== event.currentTarget) selectOnMouseUp.current = true;
             }}
@@ -345,8 +410,11 @@ export function NavigationBar(props: NavigationBarProps) {
             }}
             onFocus={(event) => {
               setIsFocused(true);
+              setSuggestionsSuppressed(false);
+              setInputErrorFlash(false);
               // Editing needs the scheme, and it is also the only way to notice
               // that the page is plain http.
+              selectAllAfterFill.current = true;
               setAddress(isExternal ? props.entry.url : displayUrl(props.entry.url));
               event.target.select();
             }}
@@ -360,8 +428,25 @@ export function NavigationBar(props: NavigationBarProps) {
               setAddress(displayUrl(props.entry.url));
             }}
             onContextMenu={openInputMenu}
+            onCompositionStart={() => setIsComposing(true)}
+            onCompositionEnd={() => setIsComposing(false)}
             onKeyDown={(event) => {
+              // Never act on the Enter or arrow key that commits an IME
+              // composition: it belongs to the Chinese/Japanese input, not to
+              // navigation.
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === 'Escape') {
+                const current = isExternal ? props.entry.url : displayUrl(props.entry.url);
+                if (suggestionsOpen) {
+                  // First Escape dismisses the dropdown but keeps the caret in
+                  // the field, with the page URL selected for a fresh start.
+                  event.preventDefault();
+                  setSuggestionsSuppressed(true);
+                  setActiveSuggestion(-1);
+                  setAddress(current);
+                  event.currentTarget.select();
+                  return;
+                }
                 setActiveSuggestion(-1);
                 setAddress(displayUrl(props.entry.url));
                 setIsFocused(false);
@@ -372,7 +457,8 @@ export function NavigationBar(props: NavigationBarProps) {
                 const target = suggestionsOpen && activeSuggestion >= 0
                   ? suggestions[activeSuggestion].url
                   : draftTarget?.ok ? draftTarget.url : '';
-                if (target) props.onOpenInNewTab(target);
+                if (!target) flashInputError();
+                else props.onOpenInNewTab(target);
                 setIsFocused(false);
                 setActiveSuggestion(-1);
                 event.currentTarget.blur();
@@ -384,7 +470,7 @@ export function NavigationBar(props: NavigationBarProps) {
                 setActiveSuggestion((current) => (current <= 0 ? suggestions.length - 1 : current - 1));
               }
             }}
-            placeholder="搜索或输入网址"
+            placeholder={`搜索 ${engineName} 或输入网址`}
             autoComplete="off"
             spellCheck={false}
             inputMode="url"
@@ -392,9 +478,21 @@ export function NavigationBar(props: NavigationBarProps) {
             aria-expanded={suggestionsOpen}
             aria-controls={suggestionsOpen ? 'address-suggestions' : undefined}
             aria-activedescendant={suggestionsOpen && activeSuggestion >= 0 ? `address-suggestion-${activeSuggestion}` : undefined}
+            aria-invalid={Boolean(inputError) || undefined}
           />
           {address && isFocused && (
-            <button className="address-clear" type="button" aria-label="清空地址" onMouseDown={(event) => event.preventDefault()} onClick={() => setAddress('')}>
+            <button
+              className="address-clear"
+              type="button"
+              aria-label="清空地址"
+              title="清空"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setAddress('');
+                setActiveSuggestion(-1);
+                addressInputRef.current?.focus();
+              }}
+            >
               <X size={15} />
             </button>
           )}
@@ -408,8 +506,14 @@ export function NavigationBar(props: NavigationBarProps) {
             <Star size={18} fill={props.isBookmarked ? 'currentColor' : 'none'} />
           </IconButton>
           {suggestionsOpen && (
-            <div ref={suggestionsRef} className="address-suggestions" id="address-suggestions" role="listbox" aria-label="地址栏输入历史">
-              {suggestions.map((item, index) => (
+            <div ref={suggestionsRef} className="address-suggestions" id="address-suggestions" role="listbox" aria-label="搜索与历史建议">
+              {inputError && (
+                <div className="address-suggestions__error" role="alert">
+                  <TriangleAlert size={14} />
+                  <span>{inputError}</span>
+                </div>
+              )}
+              {!inputError && suggestions.map((item, index) => (
                 <button
                   type="button"
                   role="option"

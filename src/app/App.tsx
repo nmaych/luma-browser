@@ -1496,7 +1496,13 @@ export function App() {
       if (command === 'new-tab') browser.newTab();
       else if (command === 'reopen-tab') browser.reopenClosedTab();
       else if (command === 'close-tab') browser.closeTab(browser.activeTabId);
-      else if (command === 'focus-address') document.getElementById('browser-address')?.focus();
+      else if (command === 'focus-address') {
+        // Focus alone does not select when the field already has the caret;
+        // Ctrl+L is expected to hand over the whole address.
+        const input = document.getElementById('browser-address') as HTMLInputElement | null;
+        input?.focus();
+        input?.select();
+      }
       else if (command === 'reload') handleRefresh();
       else if (command === 'bookmark') browser.toggleBookmark();
       else if (command === 'history') browser.openInternalPage('history');

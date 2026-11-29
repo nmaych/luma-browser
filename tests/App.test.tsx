@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../src/app/App';
 
@@ -65,5 +65,88 @@ describe('Luma browser interface', () => {
     fireEvent.submit(address.closest('form')!);
     expect(screen.getByText('无法打开这个地址')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '新标签页' })).toBeInTheDocument();
+  });
+});
+
+describe('address bar behaviour', () => {
+  const open = (value: string) => {
+    const address = screen.getByRole('textbox', { name: '地址和搜索栏' }) as HTMLInputElement;
+    fireEvent.change(address, { target: { value } });
+    fireEvent.submit(address.closest('form')!);
+    return address;
+  };
+
+  it('selects the whole address on focus without opening an empty dropdown', () => {
+    render(<App />);
+    const address = open('example.com');
+    act(() => address.focus());
+    expect(address.value).toBe('https://example.com/');
+    expect(address.selectionStart).toBe(0);
+    expect(address.selectionEnd).toBe(address.value.length);
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('shows search and history suggestions, moves with the arrows and opens the highlighted one', () => {
+    render(<App />);
+    const address = screen.getByRole('textbox', { name: '地址和搜索栏' }) as HTMLInputElement;
+    act(() => address.focus());
+    fireEvent.change(address, { target: { value: 'example.com' } });
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    expect(screen.getByText('回车打开')).toBeInTheDocument();
+
+    fireEvent.keyDown(address, { key: 'ArrowDown' });
+    expect(screen.getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true');
+    fireEvent.submit(address.closest('form')!);
+    expect(address.value).toBe('example.com');
+  });
+
+  it('keeps the field focused on the first Escape and leaves on the second', () => {
+    render(<App />);
+    const address = screen.getByRole('textbox', { name: '地址和搜索栏' }) as HTMLInputElement;
+    act(() => address.focus());
+    fireEvent.change(address, { target: { value: 'some words to search' } });
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+
+    fireEvent.keyDown(address, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(address).toHaveFocus();
+
+    fireEvent.keyDown(address, { key: 'Escape' });
+    expect(address).not.toHaveFocus();
+  });
+
+  it('explains an address that cannot open instead of doing nothing', () => {
+    render(<App />);
+    const address = screen.getByRole('textbox', { name: '地址和搜索栏' }) as HTMLInputElement;
+    act(() => address.focus());
+    fireEvent.change(address, { target: { value: 'http://' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('这个地址似乎不正确');
+
+    fireEvent.submit(address.closest('form')!);
+    // The existing toast still explains the failed navigation.
+    expect(screen.getByText('无法打开这个地址')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '新标签页' })).toBeInTheDocument();
+  });
+
+  it('hides suggestions while an IME composition is in progress', () => {
+    render(<App />);
+    const address = screen.getByRole('textbox', { name: '地址和搜索栏' }) as HTMLInputElement;
+    act(() => address.focus());
+    fireEvent.change(address, { target: { value: 'nihao' } });
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+
+    fireEvent.compositionStart(address);
+    expect(screen.queryByRole('listbox')).toBeNull();
+    fireEvent.compositionEnd(address);
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+  });
+
+  it('clears the field from the clear button and keeps the caret inside', () => {
+    render(<App />);
+    const address = open('example.com');
+    act(() => address.focus());
+    fireEvent.click(screen.getByRole('button', { name: '清空地址' }));
+    expect(address.value).toBe('');
+    expect(address).toHaveFocus();
   });
 });
