@@ -18,6 +18,10 @@
 :root[data-theme='dark'] .downloads-message { color: #ff9aa2; background: #3a2528; }
 .downloads-message > button { display: grid; place-items: center; width: 20px; height: 20px; margin-left: auto; border-radius: 5px; color: inherit; background: transparent; }
 .downloads-message > button:hover { background: rgba(210, 85, 94, .12); }
+/* Copying a link is a confirmation, not a failure: same bar, green tone. */
+.downloads-message.is-ok { color: #1f7a55; border-color: color-mix(in srgb, #2f9e63 24%, var(--border)); background: #f1faf5; }
+:root[data-theme='dark'] .downloads-message.is-ok { color: #8fe0b8; background: #1e2f27; }
+.downloads-message.is-ok > button:hover { background: rgba(47, 158, 99, .12); }
 
 .downloads-list { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 0 32px 30px; gap: 9px; overflow-y: auto; }
 .download-item { display: flex; align-items: flex-start; flex: 0 0 auto; padding: 16px 16px 16px 17px; gap: 14px; border: 1px solid var(--border); border-radius: 15px; background: var(--surface); box-shadow: var(--shadow-sm); transition: border 160ms ease, box-shadow 160ms ease; }

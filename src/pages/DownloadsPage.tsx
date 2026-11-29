@@ -6,6 +6,7 @@ import {
   EyeOff,
   FileX2,
   FolderOpen,
+  Link2,
   Pause,
   Play,
   Trash2,
@@ -70,6 +71,13 @@ export function DownloadsPage() {
   const [items, setItems] = useState<LumaDownloadRecord[]>([]);
   const [filter, setFilter] = useState<DownloadFilter>('all');
   const [message, setMessage] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!notice) return undefined;
+    const timer = window.setTimeout(() => setNotice(null), 2400);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   useEffect(() => {
     document.title = '下载内容 · Luma';
@@ -118,6 +126,14 @@ export function DownloadsPage() {
     if (desktop) desktop.showDownloadInFolder(item.id);
   };
 
+  const copyLink = (item: LumaDownloadRecord) => {
+    if (!desktop) return;
+    void desktop.writeClipboard(item.url).then(() => {
+      setMessage(null);
+      setNotice('已复制下载链接');
+    }).catch(() => setNotice(null));
+  };
+
   return (
     <div className="downloads-app">
       <header className="downloads-header">
@@ -156,6 +172,13 @@ export function DownloadsPage() {
           </button>
         ))}
       </div>
+
+      {notice && (
+        <div className="downloads-message is-ok" role="status">
+          <CheckCircle2 size={15} />{notice}
+          <button type="button" aria-label="关闭提示" onClick={() => setNotice(null)}><X size={13} /></button>
+        </div>
+      )}
 
       {message && (
         <div className="downloads-message" role="status">
@@ -221,6 +244,15 @@ export function DownloadsPage() {
                 )}
               </div>
               <div className="download-item__actions">
+                <button
+                  type="button"
+                  className="download-action"
+                  aria-label={`复制 ${item.filename} 的下载链接`}
+                  title="复制下载链接"
+                  onClick={() => copyLink(item)}
+                >
+                  <Link2 size={15} />
+                </button>
                 {item.state === 'progressing' && (
                   <>
                     <button

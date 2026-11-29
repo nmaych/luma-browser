@@ -300,6 +300,13 @@ let incognitoSession = null;
 let downloadsWindow = null;
 /** @type {NodeJS.Timeout | null} */
 let saveBoundsTimer = null;
+/**
+ * Tabs that were pointing straight at a file when its download started. The
+ * download manager closes them when it opens, but only if the tab is still on
+ * that URL. tabId -> { url, startedAt }.
+ */
+const downloadLinkTabs = new Map();
+const DOWNLOAD_LINK_PAGE_TTL = 10 * 60 * 1000;
 /** @type {Map<string, { record: any; item: Electron.DownloadItem }>} */
 const downloads = new Map();
 let downloadCounter = 0;
@@ -1471,7 +1478,7 @@ function cancelCustomDownload(entry) {
 }
 
 function attachDownloadHandling(targetSession, incognito) {
-  targetSession.on('will-download', (_event, item) => {
+  targetSession.on('will-download', (_event, item, webContents) => {
     const filename = item.getFilename() || 'download';
     // Automation and managed deployments can pre-approve a folder; users otherwise pick a path.
     const autoSaveDirectory = process.env.LUMA_DOWNLOAD_DIR;
@@ -1528,6 +1535,17 @@ function attachDownloadHandling(targetSession, incognito) {
       paused: false,
       resumable: item.canResume(),
     };
+    // `getURL()` is already empty here: the download replaced the navigation.
+    // The renderer compares the tab's own URL with the file URL instead, so a
+    // normal page that merely links to the file is never closed.
+    try {
+      if (webContents && !webContents.isDestroyed()) {
+        const tabId = tabIdForContents(webContents.id);
+        if (tabId) downloadLinkTabs.set(tabId, { url: record.url, startedAt });
+      }
+    } catch {
+      // A destroyed view cannot be mapped to a tab; nothing to close.
+    }
     downloads.set(id, {
       record,
       item,
@@ -1604,7 +1622,36 @@ function attachDownloadHandling(targetSession, incognito) {
   });
 }
 
+/**
+ * Closes browser tabs that only existed to hold the download link. Called when
+ * the download manager opens, so the transfer window takes over from a page
+ * that has nothing left to show.
+ */
+/** The tab that owns a page view, or '' when the contents is not a tab. */
+function tabIdForContents(contentsId) {
+  for (const manager of pageViewManagers.values()) {
+    const tabId = manager.tabIdFor(contentsId);
+    if (tabId) return tabId;
+  }
+  return '';
+}
+
+function closeDownloadLinkTabs() {
+  if (downloadLinkTabs.size === 0) return;
+  const cutoff = Date.now() - DOWNLOAD_LINK_PAGE_TTL;
+  const targets = [];
+  for (const [tabId, entry] of downloadLinkTabs) {
+    if (entry.startedAt >= cutoff) targets.push({ tabId, url: entry.url });
+    downloadLinkTabs.delete(tabId);
+  }
+  if (targets.length === 0) return;
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && win !== downloadsWindow) win.webContents.send('downloads:close-link-tabs', targets);
+  }
+}
+
 function openDownloadsWindow() {
+  closeDownloadLinkTabs();
   if (downloadsWindow && !downloadsWindow.isDestroyed()) {
     downloadsWindow.show();
     downloadsWindow.focus();

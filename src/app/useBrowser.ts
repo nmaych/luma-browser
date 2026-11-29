@@ -503,6 +503,21 @@ export function useBrowser(options: UseBrowserOptions = {}) {
     showToast({ tone: 'success', title: '已关闭其他标签页' });
   }, [showToast]);
 
+  /**
+   * Closes tabs that exist only to hold a download link. The main process calls
+   * this when the download manager opens, after checking that the tab was
+   * pointed straight at the file rather than at a page that started it.
+   */
+  const closeLinkTabs = useCallback((targets: Array<{ tabId: string; url: string }>) => {
+    if (targets.length === 0) return;
+    for (const target of targets) {
+      const tab = tabsRef.current.find((candidate) => candidate.id === target.tabId);
+      if (!tab) continue;
+      const current = tab.viewUrl || tab.entries[tab.historyIndex]?.url;
+      if (current === target.url) closeTab(tab.id);
+    }
+  }, [closeTab]);
+
   const closeTabsToRight = useCallback((tabId: string) => {
     const current = tabsRef.current;
     const index = current.findIndex((tab) => tab.id === tabId);
@@ -1419,6 +1434,7 @@ export function useBrowser(options: UseBrowserOptions = {}) {
     closeTab,
     detachTabs,
     closeOtherTabs,
+    closeLinkTabs,
     closeTabsToRight,
     reorderTabs,
     togglePinTab,

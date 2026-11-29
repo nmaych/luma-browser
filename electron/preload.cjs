@@ -229,6 +229,15 @@ contextBridge.exposeInMainWorld('lumaDesktop', {
     ipcRenderer.on('browser:page-context-menu', listener);
     return () => ipcRenderer.removeListener('browser:page-context-menu', listener);
   },
+  onCloseLinkTabs: (callback) => {
+    const listener = (_event, targets) => {
+      callback(Array.isArray(targets)
+        ? targets.filter((target) => target && typeof target.tabId === 'string' && typeof target.url === 'string')
+        : []);
+    };
+    ipcRenderer.on('downloads:close-link-tabs', listener);
+    return () => ipcRenderer.removeListener('downloads:close-link-tabs', listener);
+  },
   onDownloadsChanged: (callback) => {
     const listener = (_event, items) => callback(items);
     ipcRenderer.on('downloads:changed', listener);

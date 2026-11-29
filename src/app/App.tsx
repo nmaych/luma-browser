@@ -362,6 +362,13 @@ export function App() {
     };
   }, [browser.showToast, desktop]);
 
+  // The download manager opens; tabs that were only showing the file itself
+  // have nothing left to display, so the main process asks for them to close.
+  useEffect(() => {
+    if (!desktop?.onCloseLinkTabs) return undefined;
+    return desktop.onCloseLinkTabs((targets) => browser.closeLinkTabs(targets));
+  }, [browser.closeLinkTabs, desktop]);
+
   const extensionActions = useMemo(
     () => extensions
       .filter((extension) => extension.enabled && extension.toolbar)
