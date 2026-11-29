@@ -4,6 +4,30 @@
 存储或 IPC 不兼容变更提升 MAJOR。每个版本只发布一次，并同步更新 `package.json`、
 设置页版本兜底值与 `release/<version>/` 目录。
 
+## 1.21.17
+
+新增（扩展兼容层）：
+
+- **让依赖 `chrome.downloads` 的扩展真正跑起来**。Electron 内核不提供该 API，下载接管类插件的后台脚本
+  一启动就抛错。现在加载这类扩展（声明了 `downloads` / `cookies` 权限）时，会在受管目录生成一份副本：
+  - 注入 `chrome.downloads`（`onCreated` / `onChanged` / `onErased`、`cancel` / `erase` / `pause` / `resume` / `search`）
+    与 `chrome.cookies.getAll`；
+  - 把 MV3 的 Service Worker 转换为常驻 MV2 后台页，避免内核休眠导致收不到事件；
+  - 事件由应用内的本机回环通道（随机端口 + 每次运行生成的令牌）投递，取消/清除等操作回传到真实下载。
+  实测 FlowDown 插件：后台不再报错，`onCreated` 能收到下载，`cancel`/`erase` 调用成功回传。
+
+## 1.21.17
+
+新增（扩展兼容层）：
+
+- **让依赖 `chrome.downloads` 的扩展真正跑起来**。Electron 内核不提供该 API，下载接管类插件的后台脚本
+  一启动就抛错。现在加载这类扩展（声明了 `downloads` / `cookies` 权限）时，会在受管目录生成一份副本：
+  - 注入 `chrome.downloads`（`onCreated` / `onChanged` / `onErased`、`cancel` / `erase` / `pause` / `resume` / `search`）
+    与 `chrome.cookies.getAll`；
+  - 把 MV3 的 Service Worker 转换为常驻 MV2 后台页，避免内核休眠导致收不到事件；
+  - 事件由应用内的本机回环通道（随机端口 + 每次运行生成的令牌）投递，取消/清除等操作回传到真实下载。
+  实测 FlowDown 插件：后台不再报错，`onCreated` 能收到下载，`cancel`/`erase` 调用成功回传。
+
 ## 1.21.16
 
 修复：

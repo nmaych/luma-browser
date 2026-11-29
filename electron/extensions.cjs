@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { needsCompat, prepareExtension } = require('./main/extensionCompat.cjs');
 const crypto = require('node:crypto');
 const AdmZip = require('adm-zip');
 
@@ -70,11 +71,9 @@ function resolveMessage(value, tables) {
  * but does not work, instead of showing a green "已加载" badge and nothing else.
  */
 const LIMITED_APIS = {
-  cookies: 'chrome.cookies',
   webNavigation: 'chrome.webNavigation',
   contextMenus: 'chrome.contextMenus',
   notifications: 'chrome.notifications',
-  downloads: 'chrome.downloads',
   userScripts: 'chrome.userScripts',
   declarativeContent: 'chrome.declarativeContent',
   browsingData: 'chrome.browsingData',
@@ -392,7 +391,7 @@ function findExtensionRoot(directory) {
   return fs.existsSync(path.join(nested, MANIFEST_FILE)) ? nested : directory;
 }
 
-function createExtensionManager({ directory, session, log = () => {}, onChange = () => {} }) {
+function createExtensionManager({ directory, session, log = () => {}, onChange = () => {}, runtimeDirectory = '', downloadBridge = null }) {
   /** @type {Map<string, any>} */
   const entries = new Map();
   /** @type {{ schema: number, enabled: Record<string, boolean> }} */
@@ -466,6 +465,7 @@ function createExtensionManager({ directory, session, log = () => {}, onChange =
         directory: extensionDir,
         action: describeAction(parsed.manifest, extensionDir),
         summary: summarizeManifest(parsed.manifest, extensionDir),
+        manifest: parsed.manifest,
         enabled,
         loaded: null,
         error: validation.ok ? null : validation.error,
@@ -476,7 +476,18 @@ function createExtensionManager({ directory, session, log = () => {}, onChange =
   async function loadEntry(entry) {
     if (!entry.summary) return;
     try {
-      const loaded = await session.loadExtension(entry.directory, { allowFileAccess: true });
+      // Extensions that expect chrome.downloads / chrome.cookies get a generated
+      // copy with the compatibility shim in front of their background script.
+      let loadDirectory = entry.directory;
+      if (downloadBridge && runtimeDirectory && needsCompat(entry.manifest)) {
+        try {
+          const bridgeBase = await downloadBridge.ready();
+          loadDirectory = prepareExtension(entry.directory, entry.id, runtimeDirectory, bridgeBase);
+        } catch (error) {
+          log(`[extensions] compat copy failed for ${entry.id}: ${error instanceof Error ? error.message : error}`);
+        }
+      }
+      const loaded = await session.loadExtension(loadDirectory, { allowFileAccess: true });
       entry.loaded = { id: loaded.id, name: loaded.name, version: loaded.version };
       entry.error = null;
       log(`[extensions] loaded ${entry.summary.name}@${entry.summary.version} (${loaded.id})`);

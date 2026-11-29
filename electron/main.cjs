@@ -10,6 +10,7 @@ const { configureUserData } = require('./appPaths.cjs');
 const { createSettingsWriter, loadSettings } = require('./main/settings.cjs');
 const { configureSession } = require('./main/sessionPolicy.cjs');
 const { createExtensionManager } = require('./extensions.cjs');
+const { createDownloadBridge } = require('./main/downloadBridge.cjs');
 const { createUserscriptManager } = require('./main/userscripts.cjs');
 const { siteFixesFor, siteStylesFor, skipsRuleListCosmetics } = require('./main/site-fixes.cjs');
 const { pipButtonScriptFor } = require('./main/pip-button.cjs');
@@ -383,6 +384,8 @@ let memoryPressureTimer = null;
 let lastMemoryPressureAt = 0;
 /** @type {ReturnType<typeof createExtensionManager> | null} */
 let extensionManager = null;
+/** @type {ReturnType<typeof createDownloadBridge> | null} */
+let downloadBridge = null;
 /** @type {ReturnType<typeof createUserscriptManager> | null} */
 let userscriptManager = null;
 /** Extensions follow the profile: an isolated --user-data-dir gets its own set. */
@@ -1693,6 +1696,28 @@ function attachDownloadHandling(targetSession, incognito) {
       average: 0,
     });
 
+    // Feed the extension compatibility shim so chrome.downloads.onCreated fires
+    // for download-manager extensions.
+    let referrer = '';
+    try {
+      referrer = webContents && !webContents.isDestroyed() ? webContents.getURL() : '';
+    } catch {
+      referrer = '';
+    }
+    downloadBridge?.publish('created', {
+      id,
+      url: record.url,
+      finalUrl: record.url,
+      filename,
+      referrer,
+      state: 'in_progress',
+      mime: typeof item.getMimeType === 'function' ? item.getMimeType() : '',
+      startTime: new Date(startedAt).toISOString(),
+      totalBytes: record.totalBytes,
+      receivedBytes: 0,
+      exists: false,
+    });
+
     const update = () => {
       const entry = downloads.get(id);
       if (!entry) return;
@@ -2097,8 +2122,52 @@ app.whenReady().then(() => {
   extensionsDirectory = appPaths.overridden
     ? path.join(app.getPath('userData'), 'Extensions')
     : appPaths.extensions;
+  // Extensions that ask for chrome.downloads get a shim that talks to this
+  // bridge; it has to be listening before the extension manager loads them.
+  downloadBridge = createDownloadBridge({
+    cancelDownload: (id) => {
+      const entry = downloads.get(id);
+      try { entry?.item.cancel(); } catch { /* already finished */ }
+    },
+    eraseDownload: (id) => {
+      const entry = downloads.get(id);
+      if (!entry) return;
+      try {
+        if (entry.record.state === 'progressing') {
+          if (entry.custom) cancelCustomDownload(entry);
+          else entry.item.cancel();
+        }
+      } catch { /* already finished */ }
+      downloads.delete(id);
+      broadcastDownloads();
+      schedulePersistDownloads();
+    },
+    pauseDownload: (id) => { try { downloads.get(id)?.item.pause(); } catch { /* finished */ } },
+    resumeDownload: (id) => { try { downloads.get(id)?.item.resume(); } catch { /* finished */ } },
+    getCookies: async (url) => {
+      if (!browserSession) return [];
+      const list = await browserSession.cookies.get({ url });
+      return list.map((cookie) => ({
+        name: cookie.name,
+        value: cookie.value,
+        domain: cookie.domain || '',
+        hostOnly: !String(cookie.domain || '').startsWith('.'),
+        path: cookie.path || '/',
+        secure: Boolean(cookie.secure),
+        httpOnly: Boolean(cookie.httpOnly),
+        session: Boolean(cookie.session),
+        expirationDate: cookie.expirationDate,
+        sameSite: cookie.sameSite || 'unspecified',
+        storeId: '0',
+      }));
+    },
+    log: (line) => console.log(line),
+  });
+  void downloadBridge.start();
   extensionManager = createExtensionManager({
     directory: extensionsDirectory,
+    runtimeDirectory: path.join(path.dirname(extensionsDirectory), 'ExtensionsRuntime'),
+    downloadBridge,
     session: browserSession,
     log: (line) => console.log(line),
     onChange: (list) => {
