@@ -372,6 +372,19 @@ export function App() {
     };
   }, [browser.showToast, desktop]);
 
+  // FlowDown took the transfer; say so, otherwise the click looks like a no-op
+  // (the browser copy is canceled on purpose).
+  useEffect(() => {
+    if (!desktop?.onDownloadHandedOff) return undefined;
+    return desktop.onDownloadHandedOff(({ filename }) => {
+      browser.showToast({
+        tone: 'success',
+        title: '已交给 FlowDown 下载',
+        description: filename || '',
+      });
+    });
+  }, [browser.showToast, desktop]);
+
   // The download manager opens; tabs that were only showing the file itself
   // have nothing left to display, so the main process asks for them to close.
   useEffect(() => {
@@ -508,6 +521,8 @@ export function App() {
     let active = true;
     void desktop.configureShortcuts(browser.preferences.shortcuts, browser.preferences.bossKey, {
       downloadsAskWhere: browser.preferences.downloadsAskWhere,
+      flowDownTakeover: browser.preferences.flowDownTakeover,
+      flowDownServer: browser.preferences.flowDownServer,
     }).then((result) => {
       if (!active) return;
       if (result.bossKeyRegistered) {

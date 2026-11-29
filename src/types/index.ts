@@ -140,6 +140,10 @@ export interface Preferences {
   startupBehavior: 'continue' | 'new-tab';
   /** Ask for a folder before each download; off saves straight to the download folder. */
   downloadsAskWhere: boolean;
+  /** Hand http(s) downloads to a running FlowDown desktop app. */
+  flowDownTakeover: boolean;
+  /** Base URL of the FlowDown local API. */
+  flowDownServer: string;
   /** Record visited pages in history; off keeps existing entries but stops adding. */
   rememberHistory: boolean;
   doubleClickClosesTab: boolean;

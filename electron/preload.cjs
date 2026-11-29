@@ -229,6 +229,11 @@ contextBridge.exposeInMainWorld('lumaDesktop', {
     ipcRenderer.on('browser:page-context-menu', listener);
     return () => ipcRenderer.removeListener('browser:page-context-menu', listener);
   },
+  onDownloadHandedOff: (callback) => {
+    const listener = (_event, payload) => callback(payload && typeof payload === 'object' ? payload : {});
+    ipcRenderer.on('downloads:handed-off', listener);
+    return () => ipcRenderer.removeListener('downloads:handed-off', listener);
+  },
   onCloseLinkTabs: (callback) => {
     const listener = (_event, targets) => {
       callback(Array.isArray(targets)

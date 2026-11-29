@@ -12,6 +12,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   homePage: INTERNAL_ROUTES.home,
   startupBehavior: 'continue',
   downloadsAskWhere: true,
+  flowDownTakeover: false,
+  flowDownServer: 'http://127.0.0.1:47631',
   rememberHistory: true,
   doubleClickClosesTab: true,
   rightClickClosesTab: false,

@@ -978,7 +978,7 @@ export function SettingsPage({
             </nav>
             <div className="settings-sidebar__footer">
               <strong>Luma Browser</strong>
-              <span>版本 {appVersions?.app ?? '1.21.15'} · Chromium {appVersions?.chrome?.split('.')[0] ?? '156'}</span>
+              <span>版本 {appVersions?.app ?? '1.21.16'} · Chromium {appVersions?.chrome?.split('.')[0] ?? '156'}</span>
             </div>
           </aside>
 
@@ -1121,6 +1121,30 @@ export function SettingsPage({
                         <span />
                       </label>
                     </div>
+                    <div className="setting-row">
+                      <div><strong>交给 FlowDown 接管下载</strong><p>检测到本机 FlowDown 服务时，把下载转交给它（带 Cookie、来源页与 UA），浏览器侧自动取消；FlowDown 未运行时仍由浏览器下载。</p></div>
+                      <label className="switch">
+                        <input
+                          aria-label="交给 FlowDown 接管下载"
+                          type="checkbox"
+                          checked={preferences.flowDownTakeover}
+                          onChange={(event) => onUpdate({ flowDownTakeover: event.target.checked })}
+                        />
+                        <span />
+                      </label>
+                    </div>
+                    {preferences.flowDownTakeover && (
+                      <div className="setting-row">
+                        <div><strong>FlowDown 服务地址</strong><p>与 FlowDown 设置里的本地端口保持一致，默认 127.0.0.1:47631。</p></div>
+                        <input
+                          className="settings-input settings-input--wide"
+                          aria-label="FlowDown 服务地址"
+                          value={preferences.flowDownServer}
+                          onChange={(event) => onUpdate({ flowDownServer: event.target.value })}
+                          spellCheck={false}
+                        />
+                      </div>
+                    )}
                     <p className="home-url-hint">默认位置是浏览器程序目录下的 LumaDownload 文件夹。</p>
                   </div>
                 )}
@@ -1894,7 +1918,7 @@ export function SettingsPage({
                   <h3>Luma Browser</h3>
                   <p>一个专注、轻盈且注重隐私的独立桌面浏览器。基于 Electron、Chromium 与 React 构建。</p>
                   <div>
-                    <span>版本 {appVersions?.app ?? '1.21.15'}</span>
+                    <span>版本 {appVersions?.app ?? '1.21.16'}</span>
                     <span>Chromium {appVersions?.chrome ?? '156.0.8078.80'}</span>
                     <span>Electron {appVersions?.electron ?? '45.2.3'}</span>
                     <span>{appVersions?.platform === 'darwin' ? 'macOS' : appVersions?.platform === 'linux' ? 'Linux' : 'Windows'} {appVersions?.arch ?? 'x64'}</span>
