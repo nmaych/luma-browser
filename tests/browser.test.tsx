@@ -29,6 +29,21 @@ describe('browser session', () => {
     unmount();
   });
 
+  it('clears a recovered error so the tab does not stay on the error screen', () => {
+    const { result, unmount } = renderHook(() => useBrowser());
+    act(() => {
+      result.current.reportError(result.current.activeTab.id, {
+        type: 'load-failed',
+        title: '无法打开这个网页',
+        message: '连接失败',
+      });
+    });
+    expect(result.current.activeTab.error?.title).toBe('无法打开这个网页');
+    act(() => { result.current.clearError(result.current.activeTab.id); });
+    expect(result.current.activeTab.error).toBeNull();
+    unmount();
+  });
+
   it('closes the last tab by replacing it with a fresh home tab', () => {
     const { result, unmount } = renderHook(() => useBrowser());
     const oldId = result.current.activeTab.id;

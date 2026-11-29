@@ -157,6 +157,10 @@ function createNetworkError(errorCode: number, description: string): BrowserErro
 }
 
 export function App() {
+  useEffect(() => () => {
+    for (const timer of pendingFailTimers.current.values()) window.clearTimeout(timer);
+    pendingFailTimers.current.clear();
+  }, []);
   const [bookmarkDialog, setBookmarkDialog] = useState({ open: false, url: '', title: '', folderId: '' });
   const requestBookmark = useCallback((entry: TabEntry) => {
     setBookmarkDialog({ open: true, url: entry.url, title: entry.title, folderId: '' });
@@ -207,6 +211,12 @@ export function App() {
   const warnedBossKey = useRef<string | null>(null);
   const knownDownloads = useRef<Set<string> | null>(null);
   const webviews = useRef(new Map<string, PageHandle>());
+  /**
+   * A load can report a failure for a URL that a later navigation replaces a
+   * moment afterwards (Baidu's redirect does exactly that). The error screen
+   * waits briefly so a page that recovers on its own never shows it.
+   */
+  const pendingFailTimers = useRef(new Map<string, number>());
   const tabDropHandled = useRef(false);
   const tabDragActive = useRef(false);
   const internalPage = getInternalPage(browser.activeEntry.url);
@@ -1066,6 +1076,12 @@ export function App() {
           break;
         case 'navigate': {
           const url = typeof data.url === 'string' ? data.url : '';
+          const pending = pendingFailTimers.current.get(tabId);
+          if (pending) {
+            window.clearTimeout(pending);
+            pendingFailTimers.current.delete(tabId);
+          }
+          browser.clearError(tabId);
           if (!data.isSameDocument) browser.syncWebFavicon(tabId, '');
           if (url) browser.syncWebPage(tabId, url);
           break;
@@ -1084,19 +1100,33 @@ export function App() {
           // A superseded navigation reports a failure for a page the tab no
           // longer shows; showing the error screen then would hide a good page.
           const failedUrl = String(data.url || '');
+          // No URL means the failure belongs to a load the tab already left
+          // (the internal start page of a fresh tab); it says nothing about
+          // the address the reader is waiting for.
+          if (!failedUrl) break;
           const live = browser.tabs.find((tab) => tab.id === tabId);
           const liveUrl = live?.entries[live.historyIndex]?.url ?? '';
-          if (failedUrl && liveUrl && failedUrl !== liveUrl) break;
-          handleWebFail(
-            tabId,
-            Number(data.errorCode) || 0,
-            String(data.errorDescription || ''),
-          );
+          if (liveUrl && failedUrl !== liveUrl) break;
+          const errorCode = Number(data.errorCode) || 0;
+          const description = String(data.errorDescription || '');
+          const previous = pendingFailTimers.current.get(tabId);
+          if (previous) window.clearTimeout(previous);
+          pendingFailTimers.current.set(tabId, window.setTimeout(() => {
+            pendingFailTimers.current.delete(tabId);
+            handleWebFail(tabId, errorCode, description);
+          }, 700));
           break;
         }
-        case 'ready':
+        case 'ready': {
+          const pending = pendingFailTimers.current.get(tabId);
+          if (pending) {
+            window.clearTimeout(pending);
+            pendingFailTimers.current.delete(tabId);
+          }
+          browser.clearError(tabId);
           void handleWebReady(tabId);
           break;
+        }
         case 'audio':
           browser.setTabAudible(tabId, Boolean(data.audible));
           break;

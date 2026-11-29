@@ -320,6 +320,23 @@ export function useBrowser(options: UseBrowserOptions = {}) {
     [clearLoadingTimers],
   );
 
+  /**
+   * A page can fail once (a canceled first attempt, a redirect) and then load
+   * for real; the error screen must not outlive that recovery, otherwise the
+   * tab keeps showing "无法打开这个网页" until the reader refreshes by hand.
+   */
+  const clearError = useCallback((tabId: string) => {
+    setTabs((current) => {
+      let changed = false;
+      const next = current.map((tab) => {
+        if (tab.id !== tabId || !tab.error) return tab;
+        changed = true;
+        return { ...tab, error: null };
+      });
+      return changed ? next : current;
+    });
+  }, []);
+
   const startLoading = useCallback(
     (tabId: string, external: boolean) => {
       clearLoadingTimers(tabId);
@@ -1457,6 +1474,7 @@ export function useBrowser(options: UseBrowserOptions = {}) {
     goHome,
     finishLoading,
     reportError,
+    clearError,
     toggleBookmark,
     addBookmark,
     removeBookmark,

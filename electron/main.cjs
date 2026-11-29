@@ -1541,7 +1541,14 @@ function attachDownloadHandling(targetSession, incognito) {
     try {
       if (webContents && !webContents.isDestroyed()) {
         const tabId = tabIdForContents(webContents.id);
-        if (tabId) downloadLinkTabs.set(tabId, { url: record.url, startedAt });
+        if (tabId) {
+          downloadLinkTabs.set(tabId, { url: record.url, startedAt });
+          // The manager may already be on screen (the usual case when someone
+          // keeps it open); waiting for the next "open" would never happen.
+          if (downloadsWindow && !downloadsWindow.isDestroyed() && downloadsWindow.isVisible()) {
+            setTimeout(closeDownloadLinkTabs, 0);
+          }
+        }
       }
     } catch {
       // A destroyed view cannot be mapped to a tab; nothing to close.
