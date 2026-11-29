@@ -89,6 +89,28 @@
     try { chrome.downloads = downloads; } catch { /* frozen API object */ }
   }
 
+  // Neither chrome.action nor chrome.browserAction exists in this kernel. The
+  // toolbar click cannot open the extension's own options page here, but the
+  // object has to exist or the extension's setup throws and stops.
+  try {
+    if (!chrome.action) {
+      var noop = function () {};
+      var action = chrome.browserAction || {
+        onClicked: eventTarget([]),
+        setTitle: noop,
+        setIcon: noop,
+        setBadgeText: noop,
+        setBadgeBackgroundColor: noop,
+        setPopup: noop,
+        enable: noop,
+        disable: noop,
+      };
+      Object.defineProperty(chrome, 'action', { value: action, configurable: true, writable: true });
+    }
+  } catch (error) {
+    /* read-only API object */
+  }
+
   try {
     if (!chrome.cookies) {
       Object.defineProperty(chrome, 'cookies', {

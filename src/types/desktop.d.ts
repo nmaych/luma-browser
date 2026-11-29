@@ -456,7 +456,7 @@ interface LumaDesktopApi {
   configureShortcuts: (
     shortcuts: Record<string, string>,
     bossKey: string,
-    options?: { downloadsAskWhere?: boolean; flowDownTakeover?: boolean; flowDownServer?: string },
+    options?: { downloadsAskWhere?: boolean },
   ) => Promise<{ bossKeyRegistered: boolean }>;
   listDownloads: () => Promise<LumaDownloadRecord[]>;
   cancelDownload: (id: string) => Promise<boolean>;
@@ -525,7 +525,6 @@ interface LumaDesktopApi {
   onOpenInNewTab: (callback: (url: string) => void) => () => void;
   onShortcut: (callback: (command: string) => void) => () => void;
   onPageContextMenu: (callback: (info: PageContextMenuInfo) => void) => () => void;
-  onDownloadHandedOff: (callback: (payload: { filename?: string; url?: string }) => void) => () => void;
   onCloseLinkTabs: (callback: (targets: Array<{ tabId: string; url: string }>) => void) => () => void;
   onDownloadsChanged: (callback: (items: LumaDownloadRecord[]) => void) => () => void;
   onPermissionRequest: (callback: (request: LumaPermissionRequest) => void) => () => void;

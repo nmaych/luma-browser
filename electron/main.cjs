@@ -68,9 +68,6 @@ const DEFAULT_APP_SETTINGS = {
   blockedTotal: 0,
   /** Mirrors the renderer preference: false saves downloads without a dialog. */
   downloadsAskWhere: true,
-  /** Hand downloads to a running FlowDown desktop app (its own local API). */
-  flowDownTakeover: false,
-  flowDownServer: 'http://127.0.0.1:47631',
 };
 
 // Chromium's HTTP cache is unbounded by default, which lets a profile grow into
@@ -339,14 +336,6 @@ const pendingPermissionRequests = new Map();
 
 /** @type {typeof DEFAULT_APP_SETTINGS} */
 let appSettings = { ...DEFAULT_APP_SETTINGS, adblock: { ...DEFAULT_APP_SETTINGS.adblock } };
-/**
- * FlowDown answers on a local HTTP port. Pinging it on every download would add
- * latency to a normal click, so the answer is cached by a 15s watcher and only
- * consulted while the reader has takeover switched on.
- */
-const flowDownState = { online: false, timer: null };
-/** URLs whose hand-off just failed: the re-issued download must not loop. */
-const flowDownSkipOnce = new Set();
 /** @type {Map<number, number>} blocked request count per guest webContents */
 const blockedCounts = new Map();
 /** @type {Map<number, NodeJS.Timeout>} */
@@ -424,7 +413,6 @@ function appSettingsPath() {
 
 function loadAppSettings() {
   appSettings = loadSettings(appSettingsPath(), DEFAULT_APP_SETTINGS, Object.keys(DEFAULT_SHORTCUTS));
-  scheduleFlowDownWatch();
   return appSettings;
 }
 
@@ -1492,102 +1480,6 @@ function cancelCustomDownload(entry) {
   schedulePersistDownloads();
 }
 
-/** True while the FlowDown desktop app answers its local API. */
-async function pingFlowDown() {
-  const server = String(appSettings.flowDownServer || '').replace(/\/+$/, '');
-  if (!server) {
-    flowDownState.online = false;
-    return;
-  }
-  let online = false;
-  try {
-    const response = await fetch(`${server}/api/ping`, { signal: AbortSignal.timeout(1500) });
-    const data = response.ok ? await response.json() : null;
-    online = Boolean(data && data.app === 'FlowDown');
-  } catch {
-    online = false;
-  }
-  // The address may have changed while the ping was in flight; an answer for
-  // the old server must not describe the new one.
-  if (server !== String(appSettings.flowDownServer || '').replace(/\/+$/, '')) return;
-  flowDownState.online = online;
-}
-
-function scheduleFlowDownWatch() {
-  if (flowDownState.timer) clearInterval(flowDownState.timer);
-  flowDownState.timer = null;
-  if (!appSettings.flowDownTakeover) {
-    flowDownState.online = false;
-    return;
-  }
-  void pingFlowDown();
-  flowDownState.timer = setInterval(() => { void pingFlowDown(); }, 15000);
-}
-
-/**
- * Sends one transfer to FlowDown with the cookies, referrer and UA the browser
- * would have used. When the local app refuses, the item is canceled and asked
- * for again with takeover skipped, so the normal download path takes over.
- */
-async function handDownloadToFlowDown({ item, contents, url, filename, savePath, targetSession }) {
-  const server = String(appSettings.flowDownServer || '').replace(/\/+$/, '');
-  const discard = () => {
-    try { fs.unlinkSync(savePath); } catch { /* never created */ }
-  };
-  try {
-    if (!server) throw new Error('no server');
-    const ping = await fetch(`${server}/api/ping`, { signal: AbortSignal.timeout(1500) });
-    const info = ping.ok ? await ping.json() : null;
-    if (!info || info.app !== 'FlowDown') throw new Error('not running');
-
-    const headers = { userAgent: targetSession.getUserAgent() };
-    let referer = '';
-    try {
-      referer = contents && !contents.isDestroyed() ? contents.getURL() : '';
-    } catch {
-      referer = '';
-    }
-    if (referer && /^https?:/i.test(referer)) headers.referer = referer;
-    try {
-      const cookies = await targetSession.cookies.get({ url });
-      if (cookies.length > 0) headers.cookie = cookies.map((entry) => `${entry.name}=${entry.value}`).join('; ');
-    } catch {
-      // A cookie read failure only means the file may need a login.
-    }
-
-    const response = await fetch(`${server}/api/tasks/http`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ urls: [url], headers, startNow: true, takeover: true, name: filename }),
-      signal: AbortSignal.timeout(6000),
-    });
-    if (!response.ok) throw new Error(`task ${response.status}`);
-
-    try { item.cancel(); } catch { /* already finished */ }
-    discard();
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) win.webContents.send('downloads:handed-off', { filename, url });
-    }
-    return true;
-  } catch {
-    // Back to the browser: kill this attempt and request the URL again with
-    // takeover skipped once, so the reader still gets the file.
-    flowDownState.online = false;
-    try { item.cancel(); } catch { /* already finished */ }
-    discard();
-    flowDownSkipOnce.add(url);
-    setTimeout(() => {
-      try {
-        if (contents && !contents.isDestroyed()) contents.downloadURL(url);
-      } catch {
-        // The tab is gone; nothing to retry.
-      }
-      setTimeout(() => flowDownSkipOnce.delete(url), 8000);
-    }, 120);
-    return false;
-  }
-}
-
 function attachDownloadHandling(targetSession, incognito) {
   targetSession.on('will-download', (_event, item, webContents) => {
     const filename = item.getFilename() || 'download';
@@ -1604,31 +1496,6 @@ function attachDownloadHandling(targetSession, incognito) {
       }
     } catch {
       // A destroyed view cannot be mapped to a tab; nothing to close.
-    }
-    // Takeover runs before any save path or UI record so FlowDown owns the file
-    // from the first byte; a failed hand-off re-issues the download normally.
-    if (
-      appSettings.flowDownTakeover
-      && flowDownState.online
-      && /^https?:/i.test(item.getURL())
-      && !flowDownSkipOnce.has(item.getURL())
-    ) {
-      const safeName = filename.replace(/[\\/:*?"<>|]+/g, '_');
-      const handoffPath = path.join(app.getPath('temp'), `luma-handoff-${Date.now()}-${safeName}`);
-      try {
-        item.setSavePath(handoffPath);
-      } catch {
-        // The default path logic below still applies if this is rejected.
-      }
-      void handDownloadToFlowDown({
-        item,
-        contents: webContents,
-        url: item.getURL(),
-        filename,
-        savePath: handoffPath,
-        targetSession,
-      });
-      return;
     }
     // Automation and managed deployments can pre-approve a folder; users otherwise pick a path.
     const autoSaveDirectory = process.env.LUMA_DOWNLOAD_DIR;
@@ -3059,14 +2926,6 @@ ipcMain.handle('settings:configure', (_event, payload) => {
   }
   if (typeof payload.downloadsAskWhere === 'boolean') {
     appSettings.downloadsAskWhere = payload.downloadsAskWhere;
-  }
-  if (typeof payload.flowDownTakeover === 'boolean') {
-    appSettings.flowDownTakeover = payload.flowDownTakeover;
-    scheduleFlowDownWatch();
-  }
-  if (typeof payload.flowDownServer === 'string' && payload.flowDownServer.length <= 200) {
-    appSettings.flowDownServer = payload.flowDownServer;
-    scheduleFlowDownWatch();
   }
   if (payload.shortcuts && typeof payload.shortcuts === 'object') {
     const next = { ...DEFAULT_SHORTCUTS };
