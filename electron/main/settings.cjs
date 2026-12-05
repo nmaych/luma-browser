@@ -55,6 +55,11 @@ function loadSettings(filePath, defaults, shortcutKeys = []) {
     for (const [key, value] of Object.entries(parsed.protocolPermissions)) {
       if (typeof key !== 'string' || key.length > 300 || !key.includes('|')) continue;
       if (value !== 'allow' && value !== 'deny') continue;
+      // Older builds could store a web scheme here by mistake; those entries
+      // would hand ordinary links to the OS, so they are dropped on load.
+      const scheme = key.slice(key.lastIndexOf('|') + 1).toLowerCase();
+      if (!/^[a-z][a-z0-9+.-]{1,31}$/.test(scheme)) continue;
+      if (scheme === 'http' || scheme === 'https' || scheme === 'file') continue;
       permissions[key] = value;
     }
     next.protocolPermissions = permissions;

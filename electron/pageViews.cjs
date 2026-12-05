@@ -1,4 +1,5 @@
 const { WebContentsView, session } = require('electron');
+const { externalSchemeOf } = require('./main/externalProtocols.cjs');
 
 /**
  * Owns one WebContentsView per tab. Unlike <webview> guests, these native views
@@ -14,13 +15,8 @@ function createPageViewManager({ partition, preloadPath, onEvent, onCreated, onE
   /** webContents id -> tab id, so main can route page-scoped events. */
   const contentsToTab = new Map();
 
-  /** Web schemes a tab may load itself; anything else belongs to the OS. */
-  const WEB_SCHEME = /^(https?|file|about|blob|data|devtools):/i;
-  const EXTERNAL_SCHEME = /^[a-z][a-z0-9+.-]{1,31}:/i;
-  const isExternalUrl = (url) => typeof url === 'string'
-    && url.length <= 8192
-    && !WEB_SCHEME.test(url)
-    && EXTERNAL_SCHEME.test(url);
+  /** One rule set for the whole browser: only real app schemes are external. */
+  const isExternalUrl = (url) => Boolean(externalSchemeOf(url));
 
   /** Hands magnet:, mailto:, steam: and friends to the shell, like a browser. */
   const requestExternal = (tabId, url, pageUrl) => {

@@ -11,6 +11,7 @@ const { configureUserData } = require('./appPaths.cjs');
 const { createSettingsWriter, loadSettings } = require('./main/settings.cjs');
 const { configureSession } = require('./main/sessionPolicy.cjs');
 const { createExtensionManager } = require('./extensions.cjs');
+const { externalSchemeOf, protocolOriginOf } = require('./main/externalProtocols.cjs');
 const { createDownloadBridge } = require('./main/downloadBridge.cjs');
 const { createUserscriptManager } = require('./main/userscripts.cjs');
 const { siteFixesFor, siteStylesFor, skipsRuleListCosmetics } = require('./main/site-fixes.cjs');
@@ -2151,38 +2152,8 @@ async function startDownloadFromExtension({ url, filename }) {
   }
 }
 
-/**
- * Schemes that must never be handed to the OS. `file:` would let a page open a
- * local executable, and the rest are browser-internal or script carriers that
- * Windows would either reject or treat as an attack surface.
- */
-const BLOCKED_EXTERNAL_SCHEMES = new Set([
-  'file', 'javascript', 'data', 'vbscript', 'about', 'blob', 'filesystem',
-  'chrome', 'chrome-extension', 'devtools', 'view-source', 'ms-msdt',
-  'search-ms', 'res', 'jar', 'luma',
-]);
-const EXTERNAL_SCHEME = /^([a-z][a-z0-9+.-]{1,31}):/i;
-/** Dialogs are keyed so a burst of clicks cannot stack dozens of prompts. */
+/** Dialog guard: a burst of clicks must not stack dozens of prompts. */
 const pendingProtocolPrompts = new Set();
-
-function externalSchemeOf(rawUrl) {
-  if (typeof rawUrl !== 'string' || rawUrl.length > 8192) return '';
-  const match = EXTERNAL_SCHEME.exec(rawUrl.trim());
-  if (!match) return '';
-  const scheme = match[1].toLowerCase();
-  return BLOCKED_EXTERNAL_SCHEMES.has(scheme) ? '' : scheme;
-}
-
-/** The page that asked, used as the permission scope like Chrome's origin. */
-function protocolOriginOf(pageUrl) {
-  try {
-    const parsed = new URL(String(pageUrl || ''));
-    if (parsed.protocol === 'file:') return 'file://';
-    return parsed.origin && parsed.origin !== 'null' ? parsed.origin : '';
-  } catch {
-    return '';
-  }
-}
 
 /**
  * Hands a non-web URL to the operating system, which is how sites open their
