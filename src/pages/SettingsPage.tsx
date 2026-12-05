@@ -299,6 +299,7 @@ export function SettingsPage({
   const [siteDataLoading, setSiteDataLoading] = useState(false);
   const [clearingDomain, setClearingDomain] = useState<string | null>(null);
   const [permissionOverview, setPermissionOverview] = useState<PermissionOverview | null>(null);
+  const [protocolPermissions, setProtocolPermissions] = useState<LumaProtocolPermission[] | null>(null);
   const [permissionsLoading, setPermissionsLoading] = useState(false);
   const [permissionSite, setPermissionSite] = useState<string | null>(null);
   const [confirmClearPermissions, setConfirmClearPermissions] = useState(false);
@@ -394,8 +395,14 @@ export function SettingsPage({
     }
   };
 
+  const refreshProtocols = async () => {
+    if (!desktop) return;
+    setProtocolPermissions(await desktop.listProtocolPermissions());
+  };
+
   useEffect(() => {
     if (activeSection === 'permissions' && !permissionOverview) void refreshPermissions();
+    if (activeSection === 'permissions' && !protocolPermissions) void refreshProtocols();
   }, [activeSection]);
 
   const changeDefaultPermission = async (category: PermissionCategory, policy: PermissionPolicy) => {
@@ -978,7 +985,7 @@ export function SettingsPage({
             </nav>
             <div className="settings-sidebar__footer">
               <strong>Luma Browser</strong>
-              <span>版本 {appVersions?.app ?? '1.21.19'} · Chromium {appVersions?.chrome?.split('.')[0] ?? '156'}</span>
+              <span>版本 {appVersions?.app ?? '1.21.20'} · Chromium {appVersions?.chrome?.split('.')[0] ?? '156'}</span>
             </div>
           </aside>
 
@@ -1800,6 +1807,54 @@ export function SettingsPage({
                         })}
                       </div>
                     </div>
+
+                    <div className="settings-card">
+                      <div className="settings-card__header">
+                        <div>
+                          <h3>外部应用</h3>
+                          <p>网站请求打开本机应用时保存的许可，例如 magnet:（下载器）、mailto:（邮件）、tel: 或自定义协议。撤销后，该网站下次会重新询问。</p>
+                        </div>
+                        <button
+                          className="secondary-button danger-text"
+                          type="button"
+                          disabled={!protocolPermissions || protocolPermissions.length === 0}
+                          onClick={() => {
+                            void desktop?.clearProtocolPermissions().then(() => refreshProtocols());
+                          }}
+                        >
+                          <Trash2 size={15} /> 全部撤销
+                        </button>
+                      </div>
+                      <div className="permission-site-list">
+                        {protocolPermissions && protocolPermissions.length === 0 && (
+                          <p className="permission-empty">还没有外部应用许可。网站请求启动本机程序时，勾选「记住此网站的选择」后就会出现在这里。</p>
+                        )}
+                        {protocolPermissions?.map((entry) => (
+                          <div className="permission-site-row" key={entry.key}>
+                            <span className="permission-site-row__main">
+                              <strong>{entry.protocol}:</strong>
+                              <small>{entry.origin}</small>
+                            </span>
+                            <span className="permission-site-row__chips">
+                              <em className={`permission-chip permission-chip--${entry.allowed ? 'allow' : 'deny'}`}>
+                                外部应用 · {entry.allowed ? '允许' : '拒绝'}
+                              </em>
+                            </span>
+                            <span className="permission-site-row__actions">
+                              <button
+                                className="secondary-button danger-text"
+                                type="button"
+                                onClick={() => {
+                                  void desktop?.forgetProtocolPermission(entry.key).then(() => refreshProtocols());
+                                }}
+                              >
+                                撤销
+                              </button>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                   </>
                 )}
               </div>
@@ -1894,7 +1949,7 @@ export function SettingsPage({
                   <h3>Luma Browser</h3>
                   <p>一个专注、轻盈且注重隐私的独立桌面浏览器。基于 Electron、Chromium 与 React 构建。</p>
                   <div>
-                    <span>版本 {appVersions?.app ?? '1.21.19'}</span>
+                    <span>版本 {appVersions?.app ?? '1.21.20'}</span>
                     <span>Chromium {appVersions?.chrome ?? '156.0.8078.80'}</span>
                     <span>Electron {appVersions?.electron ?? '45.2.3'}</span>
                     <span>{appVersions?.platform === 'darwin' ? 'macOS' : appVersions?.platform === 'linux' ? 'Linux' : 'Windows'} {appVersions?.arch ?? 'x64'}</span>

@@ -1259,6 +1259,23 @@ export function App() {
     }
   }, [browser.activeEntry.title, browser.activeTabId, browser.showToast, desktop, showDesktopWeb]);
 
+  const saveActivePage = useCallback(async () => {
+    const view = webviews.current.get(browser.activeTabId);
+    if (!desktop || !view || !showDesktopWeb) return;
+    const safeTitle = (browser.activeEntry.title || 'page').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60);
+    try {
+      const result = await desktop.savePage(view.getWebContentsId(), `${safeTitle}.html`);
+      if (result.canceled && !result.failed) return;
+      if (result.failed) {
+        browser.showToast({ tone: 'error', title: '无法保存网页' });
+        return;
+      }
+      browser.showToast({ tone: 'success', title: '网页已保存', description: result.filePath });
+    } catch {
+      browser.showToast({ tone: 'error', title: '无法保存网页' });
+    }
+  }, [browser.activeEntry.title, browser.activeTabId, browser.showToast, desktop, showDesktopWeb]);
+
   const cancelRegionCapture = useCallback(() => {
     regionStart.current = null;
     setRegionRect(null);
@@ -1489,6 +1506,9 @@ export function App() {
       } else if (action === 'screenshot') {
         event.preventDefault();
         void captureScreenshot();
+      } else if (event.ctrlKey && !event.altKey && !event.shiftKey && (event.key === 's' || event.key === 'S')) {
+        event.preventDefault();
+        void saveActivePage();
       } else if (action === 'zoom-in') {
         event.preventDefault();
         changeZoom(1);
@@ -1502,7 +1522,7 @@ export function App() {
     };
     window.addEventListener('keydown', handleAppShortcut);
     return () => window.removeEventListener('keydown', handleAppShortcut);
-  }, [browser.preferences.shortcuts, captureScreenshot, changeZoom, desktop, isDesktop, openFind, printActivePage, toggleReader, translatePage]);
+  }, [browser.preferences.shortcuts, captureScreenshot, changeZoom, desktop, isDesktop, openFind, printActivePage, saveActivePage, toggleReader, translatePage]);
 
   useEffect(() => {
     if (!desktop?.onPermissionRequest) return undefined;
@@ -1940,6 +1960,7 @@ export function App() {
       items.push(
         { id: 'page-print', label: '打印…', icon: <Printer />, shortcut: 'Ctrl+P', onSelect: () => void printActivePage() },
         { id: 'page-save-pdf', label: '另存为 PDF…', icon: <FileDown />, onSelect: () => void saveActivePagePdf() },
+        { id: 'page-save-html', label: '网页另存为…', icon: <FileDown />, shortcut: 'Ctrl+S', onSelect: () => void saveActivePage() },
         // Only the region capture stays on the page menu; the toolbar keeps the
         // full set, so the menu does not repeat four near-identical entries.
         { id: 'page-capture-region', label: '截取选定区域…', icon: <Camera />, shortcut: 'Ctrl+Shift+X', onSelect: () => void captureScreenshot({ selectRegion: true }) },

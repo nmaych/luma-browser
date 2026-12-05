@@ -15,4 +15,19 @@
   Sleep 3000
   nsExec::Exec `"$SYSDIR\taskkill.exe" /F /IM "${APP_EXECUTABLE_FILENAME}" /T`
   Sleep 800
+
+  ; An update relaunches the app right after the files are swapped. A relaunch
+  ; that races the old process cannot take the single-instance lock, and two
+  ; Chromium processes on one profile fight over the GPU cache and crash the UI,
+  ; so the installer only continues once no copy is left running.
+  StrCpy $R0 0
+  ${Do}
+    nsExec::Exec `"$SYSDIR\cmd.exe" /C tasklist /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /NH | "$SYSDIR\find.exe" /I "${APP_EXECUTABLE_FILENAME}" >NUL`
+    Pop $R1
+    ${If} $R1 != 0
+      ${ExitDo}
+    ${EndIf}
+    Sleep 500
+    IntOp $R0 $R0 + 1
+  ${LoopWhile} $R0 < 20
 !macroend

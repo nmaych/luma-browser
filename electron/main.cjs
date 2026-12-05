@@ -69,6 +69,8 @@ const DEFAULT_APP_SETTINGS = {
   blockedTotal: 0,
   /** Mirrors the renderer preference: false saves downloads without a dialog. */
   downloadsAskWhere: true,
+  /** "<origin>|<scheme>" -> 'allow' | 'deny' for external protocol launches. */
+  protocolPermissions: {},
 };
 
 // Chromium's HTTP cache is unbounded by default, which lets a profile grow into
@@ -121,9 +123,13 @@ const MEMORY_PRESSURE_COOLDOWN_MS = 5 * 60 * 1000;
 
 // A second process sharing the same userData would race on passwords.json,
 // settings and download records. Keep exactly one instance per profile.
-let hasSingleInstanceLock = app.requestSingleInstanceLock();
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
 
-function handleSecondInstance() {
+if (!hasSingleInstanceLock) {
+  // A duplicate must exit before Chromium starts touching the profile; two
+  // processes sharing one profile corrupt the GPU cache and crash the UI.
+  app.quit();
+} else {
   app.on('second-instance', (_event, argv) => {
     const urls = launchUrls(argv);
     // The download manager is a utility window: focusing it instead of opening
@@ -146,38 +152,6 @@ function handleSecondInstance() {
     openLaunchUrls(urls, browserWindow);
   });
 }
-
-/**
- * Settles whether this process really is the only instance.
- *
- * An in-app update relaunches the app right after the installer swapped the
- * binaries, while the previous process may still be releasing the lock. Quitting
- * on the first refusal leaves the user with no window at all — the taskbar
- * button (and its icon) simply disappears — so a lost race is retried briefly.
- */
-const lockSettled = hasSingleInstanceLock
-  ? Promise.resolve(true)
-  : new Promise((resolve) => {
-    let attempts = 0;
-    const retry = () => {
-      if (app.requestSingleInstanceLock()) {
-        hasSingleInstanceLock = true;
-        console.log(`[instance] lock acquired after ${attempts + 1} retr${attempts === 0 ? 'y' : 'ies'}`);
-        handleSecondInstance();
-        resolve(true);
-        return;
-      }
-      attempts += 1;
-      if (attempts >= 30) {
-        resolve(false);
-        return;
-      }
-      setTimeout(retry, 300);
-    };
-    setTimeout(retry, 200);
-  });
-
-if (hasSingleInstanceLock) handleSecondInstance();
 
 /** Links handed to us by the OS when Luma is the default browser. */
 function launchUrls(argv) {
@@ -261,6 +235,7 @@ function pageViewsFor(incognito) {
       partition: incognito ? INCOGNITO_PARTITION : APP_PARTITION,
       preloadPath: path.join(__dirname, 'guest-preload.cjs'),
       onCreated: (contents) => attachPageFeatures(contents, { native: true }),
+      onExternalProtocol: (url, pageUrl, host) => { void launchExternalProtocol(url, pageUrl, host); },
     }));
   }
   return pageViewManagers.get(key);
@@ -1896,7 +1871,13 @@ function attachPageFeatures(contents, { native = false } = {}) {
 
   // Native views install their own handler in pageViews.cjs.
   if (!native) {
-    contents.setWindowOpenHandler(({ url }) => {      if (isSafeHttpUrl(url) || (isFileUrl(url) && isFileUrl(contents.getURL()))) {
+    contents.setWindowOpenHandler(({ url }) => {
+      if (externalSchemeOf(url)) {
+        const host = hostContentsOf(contents);
+        void launchExternalProtocol(url, contents.getURL(), host ? BrowserWindow.fromWebContents(host) : null);
+        return { action: 'deny' };
+      }
+      if (isSafeHttpUrl(url) || (isFileUrl(url) && isFileUrl(contents.getURL()))) {
         hostContentsOf(contents)?.send('browser:new-window', url);
       }
       return { action: 'deny' };
@@ -1904,6 +1885,12 @@ function attachPageFeatures(contents, { native = false } = {}) {
   }
 
   contents.on('will-navigate', (event, url) => {
+    if (externalSchemeOf(url)) {
+      event.preventDefault();
+      const host = hostContentsOf(contents);
+      void launchExternalProtocol(url, contents.getURL(), host ? BrowserWindow.fromWebContents(host) : null);
+      return;
+    }
     const fromLocalFile = isFileUrl(contents.getURL());
     if (!isAllowedContentUrl(url) || (isFileUrl(url) && !fromLocalFile)) event.preventDefault();
   });
@@ -2148,6 +2135,95 @@ async function startDownloadFromExtension({ url, filename }) {
   }
 }
 
+/**
+ * Schemes that must never be handed to the OS. `file:` would let a page open a
+ * local executable, and the rest are browser-internal or script carriers that
+ * Windows would either reject or treat as an attack surface.
+ */
+const BLOCKED_EXTERNAL_SCHEMES = new Set([
+  'file', 'javascript', 'data', 'vbscript', 'about', 'blob', 'filesystem',
+  'chrome', 'chrome-extension', 'devtools', 'view-source', 'ms-msdt',
+  'search-ms', 'res', 'jar', 'luma',
+]);
+const EXTERNAL_SCHEME = /^([a-z][a-z0-9+.-]{1,31}):/i;
+/** Dialogs are keyed so a burst of clicks cannot stack dozens of prompts. */
+const pendingProtocolPrompts = new Set();
+
+function externalSchemeOf(rawUrl) {
+  if (typeof rawUrl !== 'string' || rawUrl.length > 8192) return '';
+  const match = EXTERNAL_SCHEME.exec(rawUrl.trim());
+  if (!match) return '';
+  const scheme = match[1].toLowerCase();
+  return BLOCKED_EXTERNAL_SCHEMES.has(scheme) ? '' : scheme;
+}
+
+/** The page that asked, used as the permission scope like Chrome's origin. */
+function protocolOriginOf(pageUrl) {
+  try {
+    const parsed = new URL(String(pageUrl || ''));
+    if (parsed.protocol === 'file:') return 'file://';
+    return parsed.origin && parsed.origin !== 'null' ? parsed.origin : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Hands a non-web URL to the operating system, which is how sites open their
+ * own desktop apps (magnet:, mailto:, tel:, steam:, thunder:, custom schemes).
+ * The first request from an origin asks for permission; an allow can be
+ * remembered, and every decision is listed in Settings → Permissions.
+ */
+async function launchExternalProtocol(rawUrl, pageUrl, hostWindow) {
+  const scheme = externalSchemeOf(rawUrl);
+  if (!scheme) return { ok: false, error: '不支持的链接类型' };
+  const origin = protocolOriginOf(pageUrl) || 'file://';
+  const key = `${origin}|${scheme}`;
+  const stored = appSettings.protocolPermissions[key];
+  if (stored === 'deny') return { ok: false, blocked: true };
+
+  if (stored !== 'allow') {
+    if (pendingProtocolPrompts.has(key)) return { ok: false, busy: true };
+    pendingProtocolPrompts.add(key);
+    try {
+      const host = origin.replace(/^https?:\/\//, '');
+      const options = {
+        type: 'question',
+        title: '打开外部应用',
+        message: `允许 ${host} 打开 ${scheme}: 链接吗？`,
+        detail: `网站请求启动本机处理该链接类型的应用。\n\n${String(rawUrl).replace(/[\u0000-\u001f]/g, '').slice(0, 240)}`,
+        buttons: ['允许', '取消'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+        checkboxLabel: '记住此网站的选择',
+      };
+      const parent = hostWindow && !hostWindow.isDestroyed()
+        ? hostWindow
+        : BrowserWindow.getFocusedWindow();
+      const result = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+      if (result.response !== 0) return { ok: false, canceled: true };
+      if (result.checkboxChecked) {
+        appSettings.protocolPermissions[key] = 'allow';
+        saveAppSettings();
+      }
+    } catch (error) {
+      console.error('[protocol] prompt failed:', error);
+      return { ok: false, error: '无法确认外部应用请求' };
+    } finally {
+      pendingProtocolPrompts.delete(key);
+    }
+  }
+
+  try {
+    await shell.openExternal(rawUrl);
+    return { ok: true };
+  } catch (error) {
+    console.error('[protocol] openExternal failed:', error);
+    return { ok: false, error: '系统没有可以处理该链接的应用' };
+  }
+}
+
 async function openUrlFromExtension(url) {
   // An extension asking for one of its own pages (options, popup) gets the
   // extension window; the renderer only knows how to open web addresses.
@@ -2165,17 +2241,14 @@ async function openUrlFromExtension(url) {
   return { ok: true };
 }
 
-app.whenReady().then(async () => {
+app.whenReady().then(() => {
   ipcMain.on('browser:active-tab', (_event, tab) => {
     if (tab && typeof tab === 'object') cachedActiveTab = tab;
   });
   // Windows needs the AppUserModelID before the first window exists, otherwise
   // the taskbar button is created against the default Electron identity.
   app.setAppUserModelId('com.luma.browser');
-  if (!(await lockSettled)) {
-    app.quit();
-    return;
-  }
+  if (!hasSingleInstanceLock) return;
   try {
     crashReporter.start({ uploadToServer: false, compress: true, productName: 'Luma Browser', companyName: 'Luma Browser' });
   } catch {
@@ -3823,6 +3896,62 @@ ipcMain.handle('page:print', (event, targetId) => new Promise((resolve) => {
     resolve({ success: false, reason: error instanceof Error ? error.message : '打印失败' });
   }
 }));
+
+ipcMain.handle('page:save', async (event, targetId, suggestedName) => {
+  const target = guestContentsFromId(targetId);
+  if (!target) return { canceled: true, failed: true };
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const rawName = typeof suggestedName === 'string'
+    ? suggestedName.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim().slice(0, 90)
+    : '';
+  const safeName = rawName ? (/[.]html?$/i.test(rawName) ? rawName : `${rawName}.html`) : 'luma-page.html';
+  const options = {
+    title: '网页另存为',
+    buttonLabel: '保存',
+    defaultPath: path.join(app.getPath('downloads'), safeName),
+    filters: [
+      { name: '网页，全部', extensions: ['html', 'htm'] },
+      { name: '单个文件', extensions: ['mhtml'] },
+    ],
+  };
+  const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
+  if (result.canceled || !result.filePath) return { canceled: true };
+  try {
+    // MHTML keeps images and styles in a single file; everything else matches
+    // Chrome's "web page, complete" layout with a sibling folder.
+    const type = /[.]mhtml$/i.test(result.filePath) ? 'MHTML' : 'HTMLComplete';
+    await target.savePage(result.filePath, type);
+    return { canceled: false, filePath: result.filePath };
+  } catch (error) {
+    console.error('[save] webContents.savePage failed:', error);
+    return { canceled: true, failed: true };
+  }
+});
+
+ipcMain.handle('protocols:list', () => Object.entries(appSettings.protocolPermissions)
+  .map(([key, policy]) => {
+    const separator = key.lastIndexOf('|');
+    return {
+      key,
+      origin: key.slice(0, separator),
+      protocol: key.slice(separator + 1),
+      allowed: policy === 'allow',
+    };
+  })
+  .sort((left, right) => left.origin.localeCompare(right.origin) || left.protocol.localeCompare(right.protocol)));
+
+ipcMain.handle('protocols:forget', (_event, key) => {
+  if (typeof key !== 'string' || !Object.hasOwn(appSettings.protocolPermissions, key)) return false;
+  delete appSettings.protocolPermissions[key];
+  saveAppSettings();
+  return true;
+});
+
+ipcMain.handle('protocols:clear', () => {
+  appSettings.protocolPermissions = {};
+  saveAppSettings();
+  return true;
+});
 
 ipcMain.handle('page:save-pdf', async (event, targetId, suggestedName) => {
   const target = guestContentsFromId(targetId);

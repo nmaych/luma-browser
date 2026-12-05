@@ -8,11 +8,31 @@ const { WebContentsView, session } = require('electron');
  * The renderer only supplies a tab id and a rectangle; every page operation is
  * routed through this manager so the view can move between windows freely.
  */
-function createPageViewManager({ partition, preloadPath, onEvent, onCreated }) {
+function createPageViewManager({ partition, preloadPath, onEvent, onCreated, onExternalProtocol }) {
   /** @type {Map<string, { view: Electron.WebContentsView, host: Electron.BrowserWindow | null, tabId: string }>} */
   const entries = new Map();
   /** webContents id -> tab id, so main can route page-scoped events. */
   const contentsToTab = new Map();
+
+  /** Web schemes a tab may load itself; anything else belongs to the OS. */
+  const WEB_SCHEME = /^(https?|file|about|blob|data|devtools):/i;
+  const EXTERNAL_SCHEME = /^[a-z][a-z0-9+.-]{1,31}:/i;
+  const isExternalUrl = (url) => typeof url === 'string'
+    && url.length <= 8192
+    && !WEB_SCHEME.test(url)
+    && EXTERNAL_SCHEME.test(url);
+
+  /** Hands magnet:, mailto:, steam: and friends to the shell, like a browser. */
+  const requestExternal = (tabId, url, pageUrl) => {
+    if (!onExternalProtocol) return;
+    const entry = entries.get(tabId);
+    const host = entry?.host && !entry.host.isDestroyed() ? entry.host : null;
+    try {
+      onExternalProtocol(url, pageUrl, host);
+    } catch {
+      // A broken prompt must never take the page down.
+    }
+  };
 
   const emit = (tabId, type, payload) => {
     const entry = entries.get(tabId);
@@ -121,7 +141,18 @@ function createPageViewManager({ partition, preloadPath, onEvent, onCreated }) {
       if (details.reason !== 'clean-exit') emit(tabId, 'gone', { reason: details.reason, exitCode: details.exitCode });
     });
     wc.on('context-menu', (_event, params) => emit(tabId, 'context-menu', params));
+    wc.on('will-navigate', (event, url) => {
+      if (!isExternalUrl(url)) return;
+      // Chromium would fail the navigation with ERR_UNKNOWN_URL_SCHEME; the
+      // browser asks the user first and then launches the registered app.
+      event.preventDefault();
+      requestExternal(tabId, url, wc.getURL());
+    });
     wc.setWindowOpenHandler(({ url }) => {
+      if (isExternalUrl(url)) {
+        requestExternal(tabId, url, wc.getURL());
+        return { action: 'deny' };
+      }
       emit(tabId, 'new-window', { url });
       return { action: 'deny' };
     });

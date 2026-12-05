@@ -1,3 +1,10 @@
+interface LumaProtocolPermission {
+  key: string;
+  origin: string;
+  protocol: string;
+  allowed: boolean;
+}
+
 interface LumaDownloadRecord {
   id: string;
   filename: string;
@@ -484,6 +491,10 @@ interface LumaDesktopApi {
   getFullscreenState: () => Promise<boolean>;
   printPage: (targetId: number) => Promise<{ success: boolean; reason: string }>;
   savePagePdf: (targetId: number, suggestedName: string) => Promise<{ canceled: boolean; failed?: boolean; filePath?: string }>;
+  savePage: (targetId: number, suggestedName: string) => Promise<{ canceled: boolean; failed?: boolean; filePath?: string }>;
+  listProtocolPermissions: () => Promise<LumaProtocolPermission[]>;
+  forgetProtocolPermission: (key: string) => Promise<boolean>;
+  clearProtocolPermissions: () => Promise<boolean>;
   openDevTools: (targetId: number, bounds: LumaDevtoolsBounds) => Promise<boolean>;
   resizeDevTools: (targetId: number, bounds: LumaDevtoolsBounds) => Promise<boolean>;
   setDevToolsVisible: (targetId: number, visible: boolean) => Promise<boolean>;

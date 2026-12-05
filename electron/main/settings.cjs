@@ -48,6 +48,17 @@ function loadSettings(filePath, defaults, shortcutKeys = []) {
   next.blockedTotal = Number.isFinite(parsed.blockedTotal)
     ? Math.max(0, Math.floor(parsed.blockedTotal))
     : 0;
+  // External protocol decisions, keyed by "<origin>|<scheme>". Only the two
+  // policies a browser can store are accepted; anything else is dropped.
+  if (parsed.protocolPermissions && typeof parsed.protocolPermissions === 'object') {
+    const permissions = {};
+    for (const [key, value] of Object.entries(parsed.protocolPermissions)) {
+      if (typeof key !== 'string' || key.length > 300 || !key.includes('|')) continue;
+      if (value !== 'allow' && value !== 'deny') continue;
+      permissions[key] = value;
+    }
+    next.protocolPermissions = permissions;
+  }
   return next;
 }
 
