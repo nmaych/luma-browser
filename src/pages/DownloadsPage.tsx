@@ -80,7 +80,7 @@ export function DownloadsPage() {
   }, [notice]);
 
   useEffect(() => {
-    document.title = '下载内容 · Luma';
+    document.title = '下载内容 · Luma Browser';
   }, []);
 
   useEffect(() => {

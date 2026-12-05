@@ -4,15 +4,27 @@
 存储或 IPC 不兼容变更提升 MAJOR。每个版本只发布一次，并同步更新 `package.json`、
 设置页版本兜底值与 `release/<version>/` 目录。
 
-## 1.21.18
+## 1.21.19
+
+修复：
+
+- **应用内更新后任务栏图标消失**：更新时安装器会立刻重启应用，而旧进程可能还没释放单实例锁，
+  新进程抢锁失败后直接退出，窗口与任务栏图标一起消失。现在抢锁失败会短暂重试（最多约 9 秒），
+  确认拿不到锁才退出；同时把 AppUserModelID 提前到任何窗口创建之前设置，并在窗口首次显示后
+  重新应用一次图标，避免更新替换资源时图标加载失败留下空白按钮。
+- 安装器结束旧进程的等待时间从 1.2 秒放宽到 3 秒，减少强制结束进程树后残留的空白任务栏按钮。
+- 修正打包后窗口图标路径：`build/` 属于 electron-builder 的构建资源目录，不会进入 `app.asar`。
+  图标改为通过 `extraResources` 输出到 `resources/`，运行时优先使用该实体文件，开发态回退到
+  `build/`；主窗口、下载窗口与扩展窗口都会带上图标。
 
 调整：
 
-- **移除「设置 → 下载位置 → 交给 FlowDown 接管下载」**及其主进程实现。下载接管重新完全交给 FlowDown
-  扩展：兼容层负责补齐 `chrome.downloads` / `chrome.cookies`，扩展自己把任务转交给 FlowDown。
-- 兼容层补上 `chrome.action`（MV3 转 MV2 后该对象不存在，扩展后台脚本末尾会抛错）；工具栏点击不再
-  报错，但扩展自己的设置页在这个内核里仍打不开。
-- 说明：FlowDown 端若开启「接管确认」，转交后的任务会在 FlowDown 窗口里等待确认；这是其自身设置。
+- 应用名统一为 **Luma Browser**：启动阶段设置 `app.setName`，所有窗口标题、下载页标题与标签页
+  兜底标题不再显示裸的「Luma」；NSIS 显式指定快捷方式名与安装/卸载图标。
+- FlowDown 下载接管：扩展对 `127.0.0.1` 的请求改由主进程代理发出，绕开对方预检不允许
+  `X-FlowDown-Extension` 等请求头导致的失败；补上 `chrome.downloads` 的 `changed`/`erased`
+  事件与 `open`/`show`/`showDefaultFolder`，以及 `chrome.tabs.create`、`runtime.openOptionsPage`
+  兜底；兼容层覆盖范围加入 `nativeMessaging`。
 
 ## 1.21.18
 

@@ -58,6 +58,9 @@ contextBridge.exposeInMainWorld('lumaDesktop', {
     return () => ipcRenderer.removeListener('userscripts:changed', listener);
   },
   togglePictureInPicture: (tabId, incognito) => ipcRenderer.invoke('page:picture-in-picture', tabId, incognito),
+  reportActiveTab: (tab) => {
+    ipcRenderer.send('browser:active-tab', tab && typeof tab === 'object' ? tab : {});
+  },
   onOpenUrl: (callback) => {
     const listener = (_event, url) => callback(url);
     ipcRenderer.on('window:open-url', listener);
@@ -228,6 +231,11 @@ contextBridge.exposeInMainWorld('lumaDesktop', {
     const listener = (_event, info) => callback(info);
     ipcRenderer.on('browser:page-context-menu', listener);
     return () => ipcRenderer.removeListener('browser:page-context-menu', listener);
+  },
+  onExtensionOpenUrl: (callback) => {
+    const listener = (_event, payload) => callback(payload && typeof payload === 'object' ? payload : {});
+    ipcRenderer.on('browser:open-url', listener);
+    return () => ipcRenderer.removeListener('browser:open-url', listener);
   },
   onCloseLinkTabs: (callback) => {
     const listener = (_event, targets) => {

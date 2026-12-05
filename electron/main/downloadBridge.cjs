@@ -22,9 +22,29 @@ const MAX_EVENTS = 400;
  *   pauseDownload: (id: string) => void,
  *   resumeDownload: (id: string) => void,
  *   getCookies: (url: string) => Promise<any[]>,
+ *   launchDownloader: () => Promise<{ ok: boolean, error?: string }>,
+ *   notify: (message: { title: string, message: string }) => void,
+ *   openUrl: (url: string) => void,
+ *   activeTab: () => Promise<{ id?: string, url?: string, title?: string, active?: boolean }>,
+ *   startDownload: (request: { url: string, filename?: string }) => Promise<{ ok: boolean, id?: string, error?: string }>,
+ *   proxyRequest: (request: { url: string, method: string, headers: Record<string, string>, body: string | null, origin: string, timeoutMs: number }) => Promise<{ ok: boolean, status?: number, statusText?: string, headers?: Record<string, string>, bodyBase64?: string, error?: string }>,
  *   log?: (line: string) => void,
  * }} hooks
  */
+function readJson(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 64 * 1024) req.destroy();
+    });
+    req.on('end', () => {
+      try { resolve(JSON.parse(raw || '{}')); } catch { resolve({}); }
+    });
+    req.on('error', () => resolve({}));
+  });
+}
+
 function createDownloadBridge(hooks) {
   const token = crypto.randomBytes(18).toString('hex');
   const prefix = `/luma/${token}`;
@@ -79,7 +99,98 @@ function createDownloadBridge(hooks) {
       }
       return;
     }
-    const action = /^\/downloads\/([^/]+)\/(cancel|erase|pause|resume)$/.exec(rest);
+    if (rest === '/launch') {
+      try {
+        const result = await hooks.launchDownloader();
+        json(res, 200, result);
+      } catch (error) {
+        json(res, 200, { ok: false, error: String(error && error.message) });
+      }
+      return;
+    }
+    if (rest === '/proxy') {
+      // Extension pages cannot send headers such as X-FlowDown-Extension or
+      // Cookie cross-origin: the target's CORS preflight rejects them. The
+      // main process performs the request instead, where no CORS applies.
+      try {
+        const body = await readJson(req);
+        const target = String(body.url || '');
+        if (!/^https?:\/\//i.test(target)) {
+          json(res, 400, { ok: false, error: 'unsupported url' });
+          return;
+        }
+        const result = await hooks.proxyRequest({
+          url: target,
+          method: String(body.method || 'GET').toUpperCase(),
+          headers: body.headers && typeof body.headers === 'object' ? body.headers : {},
+          body: typeof body.body === 'string' ? body.body : null,
+          origin: String(body.origin || ''),
+          timeoutMs: Number(body.timeoutMs) || 30000,
+        });
+        json(res, 200, result);
+      } catch (error) {
+        json(res, 200, { ok: false, error: String(error && error.message) });
+      }
+      return;
+    }
+    if (rest === '/notify') {
+      try {
+        const body = await readJson(req);
+        hooks.notify({
+          title: String(body.title || ''),
+          message: String(body.message || ''),
+        });
+        json(res, 200, { ok: true });
+      } catch (error) {
+        json(res, 200, { ok: false, error: String(error && error.message) });
+      }
+      return;
+    }
+    if (rest === '/open-url') {
+      const target = String(url.searchParams.get('url') || '');
+      if (!/^(chrome|moz)-extension:\/\//i.test(target) && !/^https?:\/\//i.test(target)) {
+        json(res, 400, { ok: false, error: 'unsupported url' });
+        return;
+      }
+      try {
+        json(res, 200, (await hooks.openUrl(target)) || { ok: true });
+      } catch (error) {
+        json(res, 200, { ok: false, error: String(error && error.message) });
+      }
+      return;
+    }
+    if (rest === '/tab') {
+      try {
+        json(res, 200, await hooks.activeTab());
+      } catch (error) {
+        json(res, 200, {});
+      }
+      return;
+    }
+    if (rest === '/downloads/create') {
+      try {
+        const body = await readJson(req);
+        const target = String(body.url || '');
+        if (!/^https?:\/\//i.test(target) && !/^data:/i.test(target)) {
+          json(res, 400, { ok: false, error: 'unsupported url' });
+          return;
+        }
+        const result = await hooks.startDownload({ url: target, filename: String(body.filename || '') });
+        json(res, 200, result);
+      } catch (error) {
+        json(res, 200, { ok: false, error: String(error && error.message) });
+      }
+      return;
+    }
+    if (rest === '/downloads-folder') {
+      try {
+        json(res, 200, hooks.openDownloadFolder());
+      } catch (error) {
+        json(res, 200, { ok: false, error: String(error && error.message) });
+      }
+      return;
+    }
+    const action = /^\/downloads\/([^/]+)\/(cancel|erase|pause|resume|open|show)$/.exec(rest);
     if (action) {
       const id = decodeURIComponent(action[1]);
       const verb = action[2];
@@ -87,6 +198,8 @@ function createDownloadBridge(hooks) {
         if (verb === 'cancel') hooks.cancelDownload(id);
         else if (verb === 'erase') hooks.eraseDownload(id);
         else if (verb === 'pause') hooks.pauseDownload(id);
+        else if (verb === 'open') hooks.openDownload(id);
+        else if (verb === 'show') hooks.showDownload(id);
         else hooks.resumeDownload(id);
         json(res, 200, { ok: true });
       } catch (error) {

@@ -236,7 +236,7 @@ export function TabStrip(props: TabStripProps) {
           y,
           width,
           height: 202,
-          title: entry.title || 'Luma',
+          title: entry.title || 'Luma Browser',
           host: getHost(entry.url) || '',
           thumbnail: props.previews?.[tab.id],
           favicon: tab.favicon,

@@ -244,7 +244,7 @@ export function App() {
   const blockedCount = blockedByTab[browser.activeTabId] ?? 0;
 
   useEffect(() => {
-    document.title = `${browser.activeEntry.title} · Luma${isIncognito ? ' · 无痕模式' : ''}`;
+    document.title = `${browser.activeEntry.title} · Luma Browser${isIncognito ? ' · 无痕模式' : ''}`;
     document.documentElement.dataset.reduceMotion = String(browser.preferences.reduceMotion);
     document.documentElement.dataset.incognito = String(isIncognito);
   }, [browser.activeEntry.title, browser.preferences.reduceMotion, isIncognito]);
@@ -371,6 +371,26 @@ export function App() {
       unsubscribe();
     };
   }, [browser.showToast, desktop]);
+
+  // Extensions open their own pages through the bridge; the request arrives
+  // here because only the renderer knows the tab model.
+  useEffect(() => {
+    if (!desktop?.onExtensionOpenUrl) return undefined;
+    return desktop.onExtensionOpenUrl(({ url }) => {
+      if (url && /^https?:\/\//i.test(url)) browser.newTab(url);
+    });
+  }, [browser.newTab, desktop]);
+
+  // Keep the main process cache of the focused tab fresh so the extension
+  // bridge can answer chrome.tabs style "what page am I on" queries.
+  useEffect(() => {
+    if (!desktop?.reportActiveTab) return undefined;
+    desktop.reportActiveTab({
+      id: browser.activeTabId,
+      url: browser.activeEntry.url,
+      title: browser.activeEntry.title,
+    });
+  }, [browser.activeTabId, browser.activeEntry.url, browser.activeEntry.title, desktop]);
 
   // The download manager opens; tabs that were only showing the file itself
   // have nothing left to display, so the main process asks for them to close.

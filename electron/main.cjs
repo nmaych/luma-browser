@@ -1,7 +1,8 @@
-const { app, BrowserWindow, clipboard, ClipboardItem, crashReporter, dialog, globalShortcut, ipcMain, nativeImage, net, powerSaveBlocker, screen, session, shell, WebContentsView, webContents } = require('electron');
+const { app, BrowserWindow, clipboard, ClipboardItem, crashReporter, dialog, globalShortcut, ipcMain, nativeImage, net, Notification, powerSaveBlocker, screen, session, shell, WebContentsView, webContents } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
 const { shouldBlock, hostnameOf, AdblockManager, ruleCount: legacyAdblockRuleCount } = require('./adblock.cjs');
 const passwordVault = require('./passwords.cjs');
 const { createPageViewManager } = require('./pageViews.cjs');
@@ -87,6 +88,29 @@ app.enableSandbox();
 // the same split so an upgrade never rewrites the profile. Resolved before the
 // single-instance lock because that lock lives inside userData.
 const appPaths = configureUserData(app, { log: (line) => console.log(line) });
+
+// Product name for dialogs, notifications and the About panel. Set before the
+// first window exists so no surface falls back to the package name.
+app.setName('Luma Browser');
+
+/**
+ * Path of the window icon.
+ *
+ * `build/` is electron-builder's buildResources directory and is stripped from
+ * the packaged files, so an icon addressed as `build/icon.png` does not exist
+ * inside app.asar and Windows silently falls back to the Electron icon. The
+ * packaged copy is shipped through extraResources; the source path still works
+ * for `npm start`.
+ */
+function appIconPath() {
+  const resources = process.resourcesPath || '';
+  const names = process.platform === 'win32' ? ['icon.ico', 'icon.png'] : ['icon.png'];
+  const candidates = [
+    ...names.map((name) => path.join(resources, name)),
+    ...names.map((name) => path.join(__dirname, '..', 'build', name)),
+  ];
+  return candidates.find((candidate) => candidate && fs.existsSync(candidate));
+}
 const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 // Memory pressure sampling, modelled on Chrome's Memory Saver: the browser
 // polls system memory and asks the UI to discard idle tabs instead of letting
@@ -97,10 +121,9 @@ const MEMORY_PRESSURE_COOLDOWN_MS = 5 * 60 * 1000;
 
 // A second process sharing the same userData would race on passwords.json,
 // settings and download records. Keep exactly one instance per profile.
-const hasSingleInstanceLock = app.requestSingleInstanceLock();
-if (!hasSingleInstanceLock) {
-  app.quit();
-} else {
+let hasSingleInstanceLock = app.requestSingleInstanceLock();
+
+function handleSecondInstance() {
   app.on('second-instance', (_event, argv) => {
     const urls = launchUrls(argv);
     // The download manager is a utility window: focusing it instead of opening
@@ -123,6 +146,38 @@ if (!hasSingleInstanceLock) {
     openLaunchUrls(urls, browserWindow);
   });
 }
+
+/**
+ * Settles whether this process really is the only instance.
+ *
+ * An in-app update relaunches the app right after the installer swapped the
+ * binaries, while the previous process may still be releasing the lock. Quitting
+ * on the first refusal leaves the user with no window at all — the taskbar
+ * button (and its icon) simply disappears — so a lost race is retried briefly.
+ */
+const lockSettled = hasSingleInstanceLock
+  ? Promise.resolve(true)
+  : new Promise((resolve) => {
+    let attempts = 0;
+    const retry = () => {
+      if (app.requestSingleInstanceLock()) {
+        hasSingleInstanceLock = true;
+        console.log(`[instance] lock acquired after ${attempts + 1} retr${attempts === 0 ? 'y' : 'ies'}`);
+        handleSecondInstance();
+        resolve(true);
+        return;
+      }
+      attempts += 1;
+      if (attempts >= 30) {
+        resolve(false);
+        return;
+      }
+      setTimeout(retry, 300);
+    };
+    setTimeout(retry, 200);
+  });
+
+if (hasSingleInstanceLock) handleSecondInstance();
 
 /** Links handed to us by the OS when Luma is the default browser. */
 function launchUrls(argv) {
@@ -867,9 +922,9 @@ function createWindow({
     title: incognito
       ? 'Luma Browser · 无痕模式'
       : isSecondaryWindow
-        ? `${(tabs.find((tab) => tab.id === initialActiveId) ?? tabs[0])?.title || 'Luma'} · Luma`
+        ? `${(tabs.find((tab) => tab.id === initialActiveId) ?? tabs[0])?.title || 'Luma Browser'} · Luma Browser`
         : 'Luma Browser',
-    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    icon: appIconPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -879,6 +934,16 @@ function createWindow({
       spellcheck: true,
       additionalArguments: windowArguments,
     },
+  });
+
+  // The icon is applied again when the window first paints: an update swaps
+  // resources underneath a relaunch, and a single failed load at creation time
+  // otherwise leaves the taskbar button without an icon.
+  win.once('ready-to-show', () => {
+    const icon = appIconPath();
+    if (icon && !win.isDestroyed()) {
+      try { win.setIcon(icon); } catch { /* icon is cosmetic */ }
+    }
   });
 
   if (!incognito && !isSecondaryWindow) mainWindow = win;
@@ -1483,6 +1548,18 @@ function cancelCustomDownload(entry) {
 function attachDownloadHandling(targetSession, incognito) {
   targetSession.on('will-download', (_event, item, webContents) => {
     const filename = item.getFilename() || 'download';
+    // An extension-initiated download may carry its own relative filename.
+    try {
+      const hint = extensionFilenameHints.get(item.getURL());
+      if (hint) {
+        extensionFilenameHints.delete(item.getURL());
+        if (Date.now() - hint.at < 60000 && !item.getSavePath()) {
+          item.setSavePath(uniqueDownloadPath(downloadDirectoryInfo().directory, hint.name));
+        }
+      }
+    } catch {
+      // Fall back to the default naming.
+    }
     // Record the dead-end tab before any early return (hand-off or otherwise):
     // a tab that only shows the file has nothing left once the transfer starts,
     // and the renderer closes it only if it is still on this exact URL.
@@ -1621,6 +1698,24 @@ function attachDownloadHandling(targetSession, incognito) {
       // State changes are worth reporting immediately; progress is throttled.
       const stateChanged = state !== 'progressing' || paused !== (entry.lastPaused ?? false);
       entry.lastPaused = paused;
+      // Extensions listen to chrome.downloads.onChanged; state transitions are
+      // always reported, progress ticks at most once a second.
+      if (stateChanged || now - (entry.lastBridgeEvent ?? 0) >= 1000) {
+        entry.lastBridgeEvent = now;
+        downloadBridge?.publish('changed', {
+          id,
+          url: entry.record.url,
+          finalUrl: entry.record.url,
+          filename: entry.record.filename,
+          referrer: entry.record.referrer || '',
+          state: state === 'progressing' ? 'in_progress' : state === 'completed' ? 'complete' : 'interrupted',
+          paused,
+          totalBytes,
+          receivedBytes,
+          speed,
+          exists: true,
+        });
+      }
       if (stateChanged || now - entry.lastBroadcast >= 300) {
         entry.lastBroadcast = now;
         if (stateChanged) broadcastDownloads();
@@ -1691,7 +1786,8 @@ function openDownloadsWindow() {
     minWidth: 520,
     minHeight: 420,
     backgroundColor: '#eeeef3',
-    title: '下载内容 · Luma',
+    title: '下载内容 · Luma Browser',
+    icon: appIconPath(),
     autoHideMenuBar: true,
     // The manager is its own window and used to appear as an empty white
     // frame while the bundle booted; show it once the first paint is ready.
@@ -1918,9 +2014,168 @@ function sampleMemoryPressure() {
   }
 }
 
-app.whenReady().then(() => {
-  if (!hasSingleInstanceLock) return;
+/** Reads the native-messaging host manifest FlowDown installs for browsers. */
+function resolveDownloaderExecutable() {
+  const candidates = [];
+  try {
+    const host = JSON.parse(fs.readFileSync(path.join(app.getPath('appData'), 'FlowDown', 'com.flowdown.host.json'), 'utf8'));
+    if (typeof host.path === 'string') candidates.push(host.path);
+  } catch {
+    // No host manifest: fall back to the usual install locations.
+  }
+  if (process.env.LOCALAPPDATA) candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'FlowDown', 'FlowDown.exe'));
+  candidates.push('D:\\FlowDown\\FlowDown.exe', 'C:\\Program Files\\FlowDown\\FlowDown.exe');
+  return candidates.find((candidate) => candidate && fs.existsSync(candidate)) || '';
+}
+
+async function downloaderResponds() {
+  try {
+    const response = await fetch('http://127.0.0.1:47631/api/ping', { signal: AbortSignal.timeout(1200) });
+    const data = response.ok ? await response.json() : null;
+    return Boolean(data && data.app === 'FlowDown');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Starts the external download manager on behalf of an extension that asked
+ * for it through chrome.runtime.connectNative. Native messaging is not usable
+ * here (the generated extension id is not in the host's allow-list), and a
+ * child that inherits ELECTRON_RUN_AS_NODE would start as plain Node and never
+ * open a window, so the switch is stripped for the child.
+ */
+async function launchExternalDownloader() {
+  if (await downloaderResponds()) return { ok: true, already: true };
+  const executable = resolveDownloaderExecutable();
+  if (!executable) return { ok: false, error: '没有找到 FlowDown 的安装位置' };
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.ELECTRON_NO_ATTACH_CONSOLE;
+  try {
+    const child = spawn(executable, [], { detached: true, stdio: 'ignore', env });
+    child.unref();
+    return { ok: true, path: executable };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function showExtensionNotification({ title, message }) {
+  if (!Notification.isSupported()) return;
+  try {
+    const notification = new Notification({ title: title || '扩展通知', body: message || '', silent: false });
+    notification.show();
+  } catch {
+    // Notifications are best effort.
+  }
+}
+
+let cachedActiveTab = {};
+
+/** Upper bound for a proxied response body; larger bodies are refused. */
+const PROXY_MAX_BYTES = 48 * 1024 * 1024;
+
+/**
+ * Performs a request on behalf of an extension page. Extension fetches are
+ * subject to CORS, and companion apps such as FlowDown answer the preflight
+ * without allowing headers like X-FlowDown-Extension, Cookie or Referer, so
+ * the request never leaves the browser. Node's fetch has no such restriction.
+ */
+async function proxyExtensionRequest({ url, method, headers, body, origin, timeoutMs }) {
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'unsupported url' };
+  const allowedMethods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']);
+  const requestMethod = allowedMethods.has(method) ? method : 'GET';
+  const outgoing = {};
+  for (const [key, value] of Object.entries(headers || {})) {
+    if (typeof key !== 'string' || value == null) continue;
+    // Node rejects a few forbidden header names outright.
+    if (/^(host|content-length|connection|transfer-encoding)$/i.test(key)) continue;
+    outgoing[key] = String(value);
+  }
+  if (origin && /^chrome-extension:\/\//i.test(origin)) outgoing.Origin = origin;
+  const timeout = Math.min(Math.max(Number(timeoutMs) || 30000, 500), 120000);
+  try {
+    const response = await fetch(url, {
+      method: requestMethod,
+      headers: outgoing,
+      body: requestMethod === 'GET' || requestMethod === 'HEAD' ? undefined : body ?? undefined,
+      signal: AbortSignal.timeout(timeout),
+      redirect: 'follow',
+    });
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.length > PROXY_MAX_BYTES) return { ok: false, error: 'response too large' };
+    const responseHeaders = {};
+    response.headers.forEach((value, key) => { responseHeaders[key] = value; });
+    return {
+      ok: true,
+      status: response.status,
+      statusText: response.statusText,
+      headers: responseHeaders,
+      bodyBase64: buffer.toString('base64'),
+    };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+const extensionFilenameHints = new Map();
+
+/**
+ * Starts a download the way chrome.downloads.download would: hand the URL to
+ * the focused window's contents so the normal will-download pipeline (save
+ * dialog, records, bridge events) picks it up.
+ */
+async function startDownloadFromExtension({ url, filename }) {
+  if (!/^https?:\/\//i.test(url) && !/^data:/i.test(url)) {
+    return { ok: false, error: 'unsupported url' };
+  }
+  const windows = BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
+  const target = windows.find((win) => win === BrowserWindow.getFocusedWindow()) || windows[0];
+  if (!target) return { ok: false, error: 'no window' };
+  try {
+    const contents = target.webContents;
+    if (filename && typeof filename === 'string') {
+      // chrome.downloads.download lets extensions pick a relative filename;
+      // remember the hint so the will-download handler applies it.
+      const safeName = filename.replace(/^[\w-]+:/, '').replace(/[\\/]/g, '_').replace(/\.\./g, '_');
+      if (safeName) extensionFilenameHints.set(url, { name: safeName, at: Date.now() });
+    }
+    const id = String(Date.now());
+    contents.downloadURL(url);
+    return { ok: true, id };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function openUrlFromExtension(url) {
+  // An extension asking for one of its own pages (options, popup) gets the
+  // extension window; the renderer only knows how to open web addresses.
+  const own = /^chrome-extension:\/\/([^/]+)\/?(.*)$/.exec(url);
+  if (own) {
+    const page = own[2] ? own[2].split('#')[0] : '';
+    return openExtensionPage(own[1], page || 'options.html');
+  }
+  const windows = BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
+  const target = windows.find((win) => win === BrowserWindow.getFocusedWindow())
+    || windows.find((win) => !win.webContents.getURL().includes('downloads=1'))
+    || windows[0];
+  if (!target) return { ok: false, error: 'no window' };
+  target.webContents.send('browser:open-url', { url });
+  return { ok: true };
+}
+
+app.whenReady().then(async () => {
+  ipcMain.on('browser:active-tab', (_event, tab) => {
+    if (tab && typeof tab === 'object') cachedActiveTab = tab;
+  });
+  // Windows needs the AppUserModelID before the first window exists, otherwise
+  // the taskbar button is created against the default Electron identity.
   app.setAppUserModelId('com.luma.browser');
+  if (!(await lockSettled)) {
+    app.quit();
+    return;
+  }
   try {
     crashReporter.start({ uploadToServer: false, compress: true, productName: 'Luma Browser', companyName: 'Luma Browser' });
   } catch {
@@ -1995,6 +2250,21 @@ app.whenReady().then(() => {
     cancelDownload: (id) => {
       const entry = downloads.get(id);
       try { entry?.item.cancel(); } catch { /* already finished */ }
+      const record = entry?.record;
+      if (record) {
+        downloadBridge?.publish('changed', {
+          id,
+          url: record.url,
+          finalUrl: record.url,
+          filename: record.filename,
+          referrer: record.referrer || '',
+          state: 'interrupted',
+          paused: false,
+          totalBytes: record.totalBytes,
+          receivedBytes: record.receivedBytes,
+          exists: true,
+        });
+      }
     },
     eraseDownload: (id) => {
       const entry = downloads.get(id);
@@ -2006,8 +2276,25 @@ app.whenReady().then(() => {
         }
       } catch { /* already finished */ }
       downloads.delete(id);
+      downloadBridge?.publish('erased', { id, url: entry.record.url, filename: entry.record.filename, state: 'interrupted' });
       broadcastDownloads();
       schedulePersistDownloads();
+    },
+    openDownload: (id) => {
+      const target = downloads.get(id)?.record?.savePath;
+      if (!target) return { ok: false, error: 'not found' };
+      void shell.openPath(target);
+      return { ok: true };
+    },
+    showDownload: (id) => {
+      const target = downloads.get(id)?.record?.savePath;
+      if (!target) return { ok: false, error: 'not found' };
+      shell.showItemInFolder(target);
+      return { ok: true };
+    },
+    openDownloadFolder: () => {
+      void shell.openPath(downloadDirectoryInfo().directory);
+      return { ok: true };
     },
     pauseDownload: (id) => { try { downloads.get(id)?.item.pause(); } catch { /* finished */ } },
     resumeDownload: (id) => { try { downloads.get(id)?.item.resume(); } catch { /* finished */ } },
@@ -2028,6 +2315,12 @@ app.whenReady().then(() => {
         storeId: '0',
       }));
     },
+    launchDownloader: () => launchExternalDownloader(),
+    proxyRequest: (request) => proxyExtensionRequest(request),
+    startDownload: (request) => startDownloadFromExtension(request),
+    notify: (message) => showExtensionNotification(message),
+    openUrl: (url) => openUrlFromExtension(url),
+    activeTab: async () => cachedActiveTab,
     log: (line) => console.log(line),
   });
   void downloadBridge.start();
@@ -3086,7 +3379,8 @@ async function openExtensionPage(extensionId, page) {
     minWidth: 520,
     minHeight: 420,
     backgroundColor: '#ffffff',
-    title: entry ? `${entry.name} · Luma` : '扩展 · Luma',
+    title: entry ? `${entry.name} · Luma Browser` : '扩展 · Luma Browser',
+    icon: appIconPath(),
     autoHideMenuBar: true,
     webPreferences: {
       session: browserSession,

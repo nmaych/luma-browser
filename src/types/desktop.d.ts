@@ -525,6 +525,8 @@ interface LumaDesktopApi {
   onOpenInNewTab: (callback: (url: string) => void) => () => void;
   onShortcut: (callback: (command: string) => void) => () => void;
   onPageContextMenu: (callback: (info: PageContextMenuInfo) => void) => () => void;
+  onExtensionOpenUrl: (callback: (payload: { url?: string }) => void) => () => void;
+  reportActiveTab: (tab: { id?: string; url?: string; title?: string }) => void;
   onCloseLinkTabs: (callback: (targets: Array<{ tabId: string; url: string }>) => void) => () => void;
   onDownloadsChanged: (callback: (items: LumaDownloadRecord[]) => void) => () => void;
   onPermissionRequest: (callback: (request: LumaPermissionRequest) => void) => () => void;

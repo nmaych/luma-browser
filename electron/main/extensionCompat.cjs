@@ -18,7 +18,11 @@ function needsCompat(manifest) {
     ...(Array.isArray(manifest?.permissions) ? manifest.permissions : []),
     ...(Array.isArray(manifest?.optional_permissions) ? manifest.optional_permissions : []),
   ];
-  return permissions.includes('downloads') || permissions.includes('cookies');
+  // Downloads/cookies need the shim's API surface; nativeMessaging extensions
+  // are desktop companions that hit the same CORS wall when they call their
+  // app on 127.0.0.1, so they get the fetch proxy too.
+  return ['downloads', 'cookies', 'nativeMessaging']
+    .some((permission) => permissions.includes(permission));
 }
 
 function addHostPermission(manifest) {
