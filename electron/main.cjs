@@ -104,14 +104,27 @@ app.setName('Luma Browser');
  * packaged copy is shipped through extraResources; the source path still works
  * for `npm start`.
  */
-function appIconPath() {
+/** Window icons must be a real NativeImage: an empty one blanks the taskbar. */
+let cachedWindowIcon;
+function windowIcon() {
+  if (cachedWindowIcon !== undefined) return cachedWindowIcon;
   const resources = process.resourcesPath || '';
-  const names = process.platform === 'win32' ? ['icon.ico', 'icon.png'] : ['icon.png'];
-  const candidates = [
-    ...names.map((name) => path.join(resources, name)),
-    ...names.map((name) => path.join(__dirname, '..', 'build', name)),
-  ];
-  return candidates.find((candidate) => candidate && fs.existsSync(candidate));
+  let icon = null;
+  for (const candidate of [
+    path.join(resources, 'icon.png'),
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(resources, 'icon.ico'),
+    path.join(__dirname, '..', 'build', 'icon.ico'),
+  ]) {
+    if (!candidate || !fs.existsSync(candidate)) continue;
+    const image = nativeImage.createFromPath(candidate);
+    if (!image.isEmpty()) {
+      icon = image;
+      break;
+    }
+  }
+  cachedWindowIcon = icon;
+  return icon;
 }
 const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 // Memory pressure sampling, modelled on Chrome's Memory Saver: the browser
@@ -236,6 +249,7 @@ function pageViewsFor(incognito) {
       preloadPath: path.join(__dirname, 'guest-preload.cjs'),
       onCreated: (contents) => attachPageFeatures(contents, { native: true }),
       onExternalProtocol: (url, pageUrl, host) => { void launchExternalProtocol(url, pageUrl, host); },
+      onDiagnostic: (line) => appendAppLog(line),
     }));
   }
   return pageViewManagers.get(key);
@@ -400,6 +414,8 @@ let updateManager = null;
 let startupUpdateTimer = null;
 let updateCheckTimer = null;
 let memoryPressureTimer = null;
+/** Keeps the cookie store committed so a crash cannot swallow a fresh login. */
+let cookieFlushTimer = null;
 let lastMemoryPressureAt = 0;
 /** @type {ReturnType<typeof createExtensionManager> | null} */
 let extensionManager = null;
@@ -899,7 +915,7 @@ function createWindow({
       : isSecondaryWindow
         ? `${(tabs.find((tab) => tab.id === initialActiveId) ?? tabs[0])?.title || 'Luma Browser'} · Luma Browser`
         : 'Luma Browser',
-    icon: appIconPath(),
+    icon: windowIcon() ?? undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -915,7 +931,7 @@ function createWindow({
   // resources underneath a relaunch, and a single failed load at creation time
   // otherwise leaves the taskbar button without an icon.
   win.once('ready-to-show', () => {
-    const icon = appIconPath();
+    const icon = windowIcon();
     if (icon && !win.isDestroyed()) {
       try { win.setIcon(icon); } catch { /* icon is cosmetic */ }
     }
@@ -1762,7 +1778,7 @@ function openDownloadsWindow() {
     minHeight: 420,
     backgroundColor: '#eeeef3',
     title: '下载内容 · Luma Browser',
-    icon: appIconPath(),
+    icon: windowIcon() ?? undefined,
     autoHideMenuBar: true,
     // The manager is its own window and used to appear as an empty white
     // frame while the bundle booted; show it once the first paint is ready.
@@ -2301,6 +2317,13 @@ app.whenReady().then(() => {
   } catch {
     // A diagnostic must never keep the browser from starting.
   }
+  // Chromium commits cookies on its own schedule. A crash inside that window
+  // loses the newest logins, which users experience as "it logged me out
+  // again", so the store is flushed on a short interval instead.
+  cookieFlushTimer = setInterval(() => {
+    void browserSession?.cookies.flushStore().catch(() => undefined);
+  }, 20000);
+
   for (const targetSession of [browserSession, incognitoSession]) {
     configureSession(targetSession, {
       // Luma asks before granting camera, microphone, geolocation or notifications.
@@ -3453,7 +3476,7 @@ async function openExtensionPage(extensionId, page) {
     minHeight: 420,
     backgroundColor: '#ffffff',
     title: entry ? `${entry.name} · Luma Browser` : '扩展 · Luma Browser',
-    icon: appIconPath(),
+    icon: windowIcon() ?? undefined,
     autoHideMenuBar: true,
     webPreferences: {
       session: browserSession,
@@ -4662,6 +4685,7 @@ app.on('will-quit', () => {
   if (adblockUpdateTimer) clearInterval(adblockUpdateTimer);
   if (updateCheckTimer) clearInterval(updateCheckTimer);
   if (memoryPressureTimer) clearInterval(memoryPressureTimer);
+  if (cookieFlushTimer) clearInterval(cookieFlushTimer);
   if (startupUpdateTimer) clearTimeout(startupUpdateTimer);
   // Deferred update, the same trade-off Sogou's QBDelayUpdate makes: a package
   // that finished downloading is installed once the last window is gone, so no

@@ -8,7 +8,7 @@ const { WebContentsView, session } = require('electron');
  * The renderer only supplies a tab id and a rectangle; every page operation is
  * routed through this manager so the view can move between windows freely.
  */
-function createPageViewManager({ partition, preloadPath, onEvent, onCreated, onExternalProtocol }) {
+function createPageViewManager({ partition, preloadPath, onEvent, onCreated, onExternalProtocol, onDiagnostic }) {
   /** @type {Map<string, { view: Electron.WebContentsView, host: Electron.BrowserWindow | null, tabId: string }>} */
   const entries = new Map();
   /** webContents id -> tab id, so main can route page-scoped events. */
@@ -123,6 +123,11 @@ function createPageViewManager({ partition, preloadPath, onEvent, onCreated, onE
       // as an error would replace a perfectly good page with the error screen.
       const current = wc.getURL();
       if (validatedURL && current && validatedURL !== current) return;
+      try {
+        onDiagnostic?.(`[page] load failed ${errorCode} ${errorDescription} ${validatedURL}`);
+      } catch {
+        // Diagnostics never block the error page.
+      }
       emit(tabId, 'fail', { errorCode, errorDescription, url: validatedURL });
     });
     wc.on('dom-ready', () => {
